@@ -57,8 +57,34 @@ class TranslationRecord:
         return cls(**values)
 
 
+def history_usage(history) -> dict[str, list[tuple[int, float, bool]]]:
+    """{text key: [(capture id, time, favorite)]}: the History captures of each text (a
+    record is shared by every capture of its text)."""
+    usage: dict[str, list[tuple[int, float, bool]]] = {}
+    for c in history.list(limit=10**9):
+        key = text_key("\n".join(c.lines))
+        if key:
+            usage.setdefault(key, []).append((c.id, c.created_at, bool(c.favorite)))
+    return usage
+
+
+def favorite_texts(history) -> tuple[set[str], set[str]]:
+    """(text keys, Japanese speaker names) of favorite captures: their corrected
+    translations and English names are kept until the star is removed."""
+    keys, names = set(), set()
+    for c in history.list(limit=10**9, show="favorites"):
+        if key := text_key("\n".join(c.lines)):
+            keys.add(key)
+        if c.speaker:
+            names.add(c.speaker.strip())
+    return keys, names
+
+
 def _now() -> str:
-    return time.strftime("%Y-%m-%dT%H:%M:%S")
+    """To the microsecond, so "latest first" holds for edits in the same second."""
+    from datetime import datetime
+
+    return datetime.now().isoformat(timespec="microseconds")
 
 
 class TranslationStore:
@@ -179,6 +205,41 @@ class TranslationStore:
                 self._names.pop(ja, None)
             self._save()
             return True
+
+    def set_category(self, text: str, category: str) -> bool:
+        from jisho_lens.core.categories import clean_category
+
+        with self._lock:
+            rec = self._load().get(text_key(text))
+            category = clean_category(category)
+            if rec is None or rec.category == category:
+                return False
+            rec.category = category
+            self._save()
+            return True
+
+    def categories(self) -> list[str]:
+        return sorted({r.category for r in self.all() if r.category}, key=str.lower)
+
+    def fix_count(self, keep: set[str] = frozenset()) -> int:
+        """Corrected translations outside `keep` (text keys): what deleting all would lose."""
+        return sum(1 for r in self.all() if r.is_fix and r.key not in keep)
+
+    def delete_all(self, keep: set[str] = frozenset(),
+                   keep_names: set[str] = frozenset()) -> int:
+        """Every record except the text keys in `keep` (favorites), and every English name
+        except those of `keep_names` (speakers of favorites). Returns records deleted."""
+        with self._lock:
+            records = self._load()
+            gone = [k for k in records if k not in keep]
+            for k in gone:
+                del records[k]
+            names_gone = [n for n in self._names if n not in keep_names]
+            for n in names_gone:
+                del self._names[n]
+            if gone or names_gone:
+                self._save()
+            return len(gone)
 
     def counts(self) -> tuple[int, int]:
         """(corrected, ✓) records."""

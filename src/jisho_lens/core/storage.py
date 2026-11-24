@@ -36,14 +36,21 @@ def share_identical_images(history: HistoryStore, data: OcrDataStore) -> int:
 
 
 def clear_all(history: HistoryStore, data: OcrDataStore,
-              corrections: CorrectionStore) -> tuple[int, int, int]:
-    """Clear all: History, collected OCR data and learned corrections. Favorites and their
-    samples stay. Returns (captures, samples, favorites kept)."""
+              corrections: CorrectionStore, translations=None) -> tuple[int, int, int]:
+    """Clear all: History, collected OCR data, learned corrections and translation data
+    (corrected / ✓ translations, English names; not the DeepL cache). Favorites, their
+    samples and their translations stay. Returns (captures, samples, favorites kept)."""
     keep = history.favorite_sample_ids()
     kept = history.favorite_count()
+    if translations is not None:
+        from jisho_lens.core.translation.records import favorite_texts
+
+        keep_texts, keep_names = favorite_texts(history)
     captures = len(history.delete_all())
     samples = data.delete_all(keep)
     corrections.delete_all()
+    if translations is not None:
+        translations.delete_all(keep_texts, keep_names)
     return captures, samples, kept
 
 

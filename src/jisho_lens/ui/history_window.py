@@ -194,20 +194,27 @@ class DeleteRangeDialog(QDialog):
         self.delete_btn.setEnabled(n > 0)
 
 
-FILTERS = [("All", "all"), ("★ Favorites", "favorites"), ("Corrected", "corrected")]
+FILTERS = [("All", "all"), ("★ Favorites", "favorites"), ("Corrected", "corrected"),
+           ("Corrected translation", "tl_corrected")]
 
 
 class HistoryWindow(QWidget):
     open_requested = Signal(int)  # capture id
     changed = Signal()  # captures or collected data were deleted
     manage_requested = Signal()  # open Manage OCR data
+    manage_translations_requested = Signal()  # open Manage translation data
 
     def __init__(self, history: HistoryStore, data: OcrDataStore, settings: Settings,
-                 corrections: CorrectionStore | None = None) -> None:
+                 corrections: CorrectionStore | None = None, translations=None,
+                 deepl_of=None) -> None:
+        """`translations`: your corrected / ✓ translations (TranslationStore);
+        `deepl_of(japanese)`: DeepL's cached translation, or None."""
         super().__init__(None, Qt.WindowType.Window)
         self.setWindowTitle("Jisho Lens — History")
         self.history, self.data, self.settings = history, data, settings
         self.corrections = corrections
+        self.translations = translations
+        self._deepl_of = deepl_of or (lambda _text: None)
 
         self.filter = QComboBox()
         for label, key in FILTERS:
@@ -236,7 +243,8 @@ class HistoryWindow(QWidget):
         clear_btn = QPushButton("Clear history…")
         clear_btn.setToolTip("Delete all captures from History; collected OCR data is kept")
         clear_all_btn = QPushButton("Clear all…")
-        clear_all_btn.setToolTip("Delete History, collected OCR data and learned corrections")
+        clear_all_btn.setToolTip("Delete History, collected OCR data, learned corrections and "
+                                 "translation data (favorites are kept)")
         self.open_btn.clicked.connect(lambda: self._open(self.list.currentItem()))
         self.favorite_btn.clicked.connect(self._toggle_favorite)
         self.delete_btn.clicked.connect(self._delete)
@@ -277,18 +285,39 @@ class HistoryWindow(QWidget):
         data_layout.addWidget(self.data_stats)
         data_layout.addLayout(data_buttons)
 
+        # translation data (your corrected / ✓ translations, local only)
+        self.tl_box = QGroupBox("Translation data (kept only on this computer)")
+        self.tl_stats = QLabel()
+        self.tl_stats.setWordWrap(True)
+        manage_tl_btn = QPushButton("Manage translation data…")
+        manage_tl_btn.setToolTip("Every corrected or ✓ translation with DeepL's next to it: "
+                                 "filter, edit, label or delete")
+        manage_tl_btn.clicked.connect(self.manage_translations_requested)
+        tl_buttons = QHBoxLayout()
+        tl_buttons.addWidget(manage_tl_btn)
+        tl_buttons.addStretch(1)
+        tl_layout = QVBoxLayout(self.tl_box)
+        tl_layout.addWidget(self.tl_stats)
+        tl_layout.addLayout(tl_buttons)
+        self.tl_box.setVisible(translations is not None)
+
         layout = QVBoxLayout(self)
         layout.addLayout(top)
         layout.addWidget(self.list, 1)
         layout.addLayout(buttons)
         layout.addWidget(self.data_box)
+        layout.addWidget(self.tl_box)
         self.resize(720, 620)
 
     # ---------- history ----------
     def refresh(self) -> None:
         self.list.clear()
         show = self.filter.currentData() or "all"
-        captures = self.history.list(show=show)
+        if show == "tl_corrected":  # captures whose text has a corrected translation
+            captures = [c for c in self.history.list(show="all")
+                        if (r := self._record_of(c)) is not None and r.is_fix]
+        else:
+            captures = self.history.list(show=show)
         for c in captures:
             when = time.strftime("%Y-%m-%d %H:%M", time.localtime(c.created_at))
             marks = ["★"] if c.favorite else []
@@ -303,7 +332,15 @@ class HistoryWindow(QWidget):
             preview = " / ".join(c.lines)[:80]
             if c.speaker:
                 preview = f"{c.speaker}: {preview}"
-            item = QListWidgetItem(_thumb(c.image_path), f"{head}\n{preview}")
+            english, kind = self._translation_of(c)
+            if kind:
+                marks.append(kind)
+                head = (f"{when}  ·  {c.engine or ''}"
+                        + (f"  ·  {', '.join(marks)}" if marks else ""))
+            text = f"{head}\n{preview}"
+            if english:
+                text += "\n" + english.replace("\n", " / ")[:100]
+            item = QListWidgetItem(_thumb(c.image_path), text)
             item.setData(Qt.ItemDataRole.UserRole, c.id)
             item.setData(Qt.ItemDataRole.UserRole + 1, c.favorite)
             self.list.addItem(item)
@@ -312,6 +349,22 @@ class HistoryWindow(QWidget):
                            f"{self.history.favorite_count()} ★")
         self._selection_changed()
         self._refresh_data()
+
+    def _record_of(self, capture):
+        if self.translations is None:
+            return None
+        return self.translations.get("\n".join(capture.lines))
+
+    def _translation_of(self, capture) -> tuple[str | None, str]:
+        """(the translation to show, its mark): yours first, else DeepL's cached one."""
+        record = self._record_of(capture)
+        if record is not None:
+            return record.en, ("corrected translation" if record.is_fix
+                               else "✓ translation")
+        try:
+            return self._deepl_of("\n".join(capture.lines)), ""
+        except Exception:  # noqa: BLE001
+            return None, ""
 
     def _selected(self) -> list[tuple[int, bool]]:
         return [(i.data(Qt.ItemDataRole.UserRole), bool(i.data(Qt.ItemDataRole.UserRole + 1)))
@@ -345,6 +398,11 @@ class HistoryWindow(QWidget):
         label, _uses, _own = self.data.using()
         self.data_using.setText(f"<b>Using:</b> {html.escape(label)}")
         self.data_using.setToolTip(plain_tooltip(self.data.using_details()))
+        if self.translations is not None:
+            fixes, good = self.translations.counts()
+            self.tl_stats.setText(f"{fixes} corrected translation{'s' if fixes != 1 else ''}, "
+                                  f"{good} marked ✓ (own data). They are shown instead of "
+                                  "DeepL's for their text and kept until you delete them.")
 
     def _current_id(self) -> int | None:
         item = self.list.currentItem()
@@ -412,17 +470,31 @@ class HistoryWindow(QWidget):
                 f"corrections from this computer?\n\nThis can't be undone."
                 f"{self._kept_note()}")
         fixes = self.data.fix_count(self.history.favorite_sample_ids())
-        if fixes:  # your own corrections: type to confirm
+        tl_fixes = 0
+        if self.translations is not None:
+            from jisho_lens.core.translation.records import favorite_texts
+
+            tl_fixes = self.translations.fix_count(favorite_texts(self.history)[0])
+            n = len(self.translations.all())
+            text = text.replace("and the learned corrections",
+                                f"the learned corrections and {n} saved translation"
+                                f"{'s' if n != 1 else ''}")
+        if fixes or tl_fixes:  # your own corrections: type to confirm
             from jisho_lens.ui.confirm_dialog import confirm_delete, fixes_note
 
-            if not confirm_delete(self, "Clear all", f"{text}\n\n{fixes_note(fixes)}"):
+            notes = [fixes_note(fixes)] if fixes else []
+            if tl_fixes:
+                notes.append(f"{tl_fixes} corrected translation{'s' if tl_fixes != 1 else ''}"
+                             " (your own work) will be lost for good.")
+            if not confirm_delete(self, "Clear all", f"{text}\n\n" + "\n".join(notes)):
                 return
         elif QMessageBox.question(self, "Clear all", text,
                                   defaultButton=QMessageBox.StandardButton.No) \
                 != QMessageBox.StandardButton.Yes:
             return
         captures, samples, kept = clear_all(self.history, self.data,
-                                            self.corrections or CorrectionStore())
+                                            self.corrections or CorrectionStore(),
+                                            self.translations)
         self.refresh()
         self.changed.emit()
         QMessageBox.information(self, "Clear all",

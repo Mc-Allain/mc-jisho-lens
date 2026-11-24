@@ -265,6 +265,7 @@ class JishoLens:
         menu.addAction("Show window", self.show_window)
         menu.addAction("History…", self.open_history)
         menu.addAction("Manage OCR data…", self.open_data_manager)
+        menu.addAction("Manage translation data…", self.open_translation_manager)
         menu.addSeparator()
         menu.addAction("Settings…", self.open_settings)
         menu.addAction("About…", self.open_about)
@@ -690,9 +691,12 @@ class JishoLens:
 
         if self._history_window is None:
             self._history_window = HistoryWindow(self.history, self.ocr_data, self.settings,
-                                                 self.corrections)
+                                                 self.corrections, self.tl_records,
+                                                 self.translation.cached)
             self._history_window.changed.connect(self._on_history_changed)
             self._history_window.manage_requested.connect(self.open_data_manager)
+            self._history_window.manage_translations_requested.connect(
+                self.open_translation_manager)
             self._history_window.setWindowIcon(app_icon())
             self._history_window.open_requested.connect(self.open_capture)
             self._own(self._history_window)
@@ -722,7 +726,9 @@ class JishoLens:
 
     def _on_answer_managed(self, sample_id: str, text: str, speaker=None) -> None:
         """An answer changed in Manage OCR data: its History captures show it (text and
-        speaker's name), and (while collecting) the fix is learned like an Edit."""
+        speaker's name), and (while collecting) the fix is learned like an Edit. A changed
+        Japanese text with a corrected translation asks whether to keep it for the new text."""
+        self._carry_translation(self._capture_text_of(sample_id), text)
         self.history.sync_text(sample_id, text)
         self.history.sync_speaker(sample_id, speaker)
         if not self.settings.data.collecting:
@@ -753,6 +759,65 @@ class JishoLens:
         except Exception:  # noqa: BLE001
             log.exception("checking learned corrections failed")
 
+    def _capture_text_of(self, sample_id: str) -> str | None:
+        """The Japanese a capture of this sample shows now (before an edit is synced)."""
+        for cid, _created, _fav in self.history.sample_usage().get(sample_id, []):
+            capture = self.history.get(cid)
+            if capture is not None:
+                return "\n".join(capture.lines)
+        return None
+
+    def _carry_translation(self, old_text: str | None, new_text: str) -> None:
+        """Manage OCR data changed a Japanese text: if the old text has a corrected
+        translation and the new one none, ask to keep it for the new text (otherwise DeepL
+        translates the new text when it is shown). The old text keeps its own."""
+        from jisho_lens.core.translation import text_key
+
+        if not old_text or text_key(old_text) == text_key(new_text) or not text_key(new_text):
+            return
+        old = self.tl_records.get(old_text)
+        if old is None or not old.is_fix or self.tl_records.get(new_text) is not None:
+            return
+        parent = getattr(self, "_data_manager", None) or self._window
+        if ask_keep_translation(parent, old.en) == "keep":
+            self.tl_records.save_correction(new_text, old.en, old.speaker)
+            self._on_translations_managed()
+
+    def open_translation_manager(self) -> None:
+        from jisho_lens.core.translation.records import history_usage
+        from jisho_lens.ui.translation_manager import TranslationManagerWindow
+
+        if getattr(self, "_tl_manager", None) is not None:
+            self._tl_manager.reload()
+            self._tl_manager.show()
+            self._tl_manager.raise_()
+            return
+        parent = self._history_window if self._history_window is not None else None
+        dlg = TranslationManagerWindow(self.tl_records, self.translation.cached,
+                                       lambda: history_usage(self.history), parent)
+        dlg.setWindowIcon(app_icon())
+        dlg.changed.connect(self._on_translations_managed)
+        dlg.finished.connect(lambda _=0: setattr(self, "_tl_manager", None))
+        if parent is None:
+            self._own(dlg)
+        self._tl_manager = dlg
+        dlg.show()
+
+    def _on_translations_managed(self) -> None:
+        """Translations were edited, labelled or deleted (Manage, Clear all, Settings): the
+        text window shows what is saved now for its text, if it shows a translation."""
+        if self._window is not None and self.window.english is not None \
+                and not self._tl_undone:
+            self._tl_kind = None
+            if not self._show_known():
+                self.window.set_translation(None, "")
+            self._update_translate_button()
+        self._update_data_label()
+        if self._history_window is not None:
+            self._history_window.refresh()
+        if getattr(self, "_tl_manager", None) is not None:
+            self._tl_manager.reload()
+
     def _on_data_managed(self) -> None:
         self._prune_corrections()
         if self._history_window is not None:
@@ -762,6 +827,8 @@ class JishoLens:
     def _on_history_changed(self) -> None:
         """Captures or collected data were deleted in the History window."""
         self._prune_corrections()
+        if self._window is not None and self.window.english is not None:
+            self._on_translations_managed()  # Clear all / Settings may have removed some
         if self._capture_id is not None and self.history.get(self._capture_id) is None:
             self._capture_id = None
         if self._sample_id and self.ocr_data.get(self._sample_id) is None:
@@ -999,7 +1066,8 @@ class JishoLens:
             self._settings_window.activateWindow()
             return
         self._settings_window = SettingsWindow(self.settings, self.hotkey_ok, self.corrections,
-                                              self.ocr_data, self.history, self.translation)
+                                              self.ocr_data, self.history, self.translation,
+                                              self.tl_records)
         self._settings_window.setWindowIcon(app_icon())
         self._settings_window.applied.connect(self._apply_settings)
         self._settings_window.components_changed.connect(self._on_components_changed)

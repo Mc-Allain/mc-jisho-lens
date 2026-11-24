@@ -44,7 +44,7 @@ class SettingsWindow(QDialog):
     data_changed = Signal()  # collected data was deleted
 
     def __init__(self, settings: Settings, hotkey_ok: bool = True, corrections=None,
-                 data=None, history=None, translation=None) -> None:
+                 data=None, history=None, translation=None, tl_records=None) -> None:
         super().__init__(None)  # stacking: see _ChildrenOnTop in app.py
         self.setWindowTitle("Jisho Lens settings")
         self._settings = copy.deepcopy(settings)
@@ -163,6 +163,13 @@ class SettingsWindow(QDialog):
         self.cache_limit.setToolTip("DeepL translations are kept on this computer so the same "
                                     "text is shown at once without asking DeepL again. When "
                                     "full, the least recently used go first.")
+        self._tl_records = tl_records
+        self.tl_delete_btn = QPushButton("Delete translation data…")
+        self.tl_delete_btn.setToolTip("Delete your corrected and ✓ translations and English "
+                                      "names (favorites' are kept; the DeepL cache isn't "
+                                      "touched)")
+        self.tl_delete_btn.clicked.connect(lambda _checked=False: self._delete_translations())
+        self.tl_delete_btn.setEnabled(tl_records is not None)
         self.cache_clear_btn = QPushButton("Clear cache")
         self.cache_clear_btn.clicked.connect(lambda _checked=False: self._clear_cache())
         self.cache_note = QLabel()
@@ -219,6 +226,10 @@ class SettingsWindow(QDialog):
         cache_row.addWidget(self.cache_clear_btn)
         cache_row.addWidget(self.cache_note, 1)
         form.addRow("DeepL cache", cache_row)
+        tl_row = QHBoxLayout()
+        tl_row.addWidget(self.tl_delete_btn)
+        tl_row.addStretch(1)
+        form.addRow("Translation data", tl_row)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -348,6 +359,34 @@ class SettingsWindow(QDialog):
     def _key_check_done(self, note: str) -> None:
         self.key_check_btn.setEnabled(True)
         self._show_key_state(note)
+
+    def _delete_translations(self) -> None:
+        from jisho_lens.core.translation.records import favorite_texts
+
+        store = self._tl_records
+        keep, keep_names = (favorite_texts(self._history) if self._history is not None
+                            else (set(), set()))
+        records = store.all()
+        n = sum(r.key not in keep for r in records)
+        kept = len(records) - n
+        text = (f"Delete {n} saved translation{'s' if n != 1 else ''} (corrected and ✓) and "
+                "the English names from this computer?\n\nThe DeepL cache and History are "
+                "kept. This can't be undone."
+                + (f"\n\n{kept} of favorites are kept." if kept else ""))
+        fixes = store.fix_count(keep)
+        if fixes:
+            from jisho_lens.ui.confirm_dialog import confirm_delete
+
+            ok = confirm_delete(self, "Delete translation data", text + (
+                f"\n\n{fixes} of them {'is' if fixes == 1 else 'are'} corrected "
+                f"translation{'s' if fixes != 1 else ''}: your own work, lost for good."))
+        else:
+            ok = QMessageBox.question(self, "Delete translation data", text,
+                                      defaultButton=QMessageBox.StandardButton.No) \
+                == QMessageBox.StandardButton.Yes
+        if ok:
+            store.delete_all(keep, keep_names)
+            self.data_changed.emit()
 
     def _clear_cache(self) -> None:
         if QMessageBox.question(self, "DeepL cache", "Clear the DeepL cache? Texts are asked "
