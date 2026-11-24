@@ -88,6 +88,28 @@ def diff_html(before: str | None, after: str) -> tuple[str, str]:
     return "".join(a), "".join(b)
 
 
+REMOVED_STYLE = "background:#6b2a2a;color:#ffd0d0;text-decoration:line-through"
+ADDED_STYLE = "background:#24552e;color:#d0ffd8"
+
+
+def inline_diff_html(before: str | None, after: str) -> str:
+    """`after` with the changes from `before` in place: what was removed in red (struck
+    through), what was added in green. No highlight when nothing changed."""
+    if not before or before == after:
+        return _esc(after)
+    out = []
+    for tag, i1, i2, j1, j2 in SequenceMatcher(None, before, after,
+                                              autojunk=False).get_opcodes():
+        if tag == "equal":
+            out.append(_esc(after[j1:j2]))
+            continue
+        if i2 > i1:
+            out.append(f"<span style='{REMOVED_STYLE}'>{_esc(before[i1:i2])}</span>")
+        if j2 > j1:
+            out.append(f"<span style='{ADDED_STYLE}'>{_esc(after[j1:j2])}</span>")
+    return "".join(out)
+
+
 def sample_html(sample, text: str | None = None, speaker=...) -> tuple[str, str]:
     """(OCR read, right answer) of a sample as HTML for one cell each: the speaker's name
     on the first line, the dialogue below, the differences highlighted in both. `text` /

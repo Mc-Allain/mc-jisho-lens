@@ -35,6 +35,15 @@ class TranslationRecord:
     source_pack: str = ""  # label of the pack it came from ("" = your own)
     source_pack_id: str = ""
     category: str = ""
+    # what OCR first read, when the Japanese was corrected (shown as the changes in Manage;
+    # "" = not corrected, or not known). Kept on this computer only.
+    ocr_text: str = ""
+    ocr_speaker: str = ""
+
+    @property
+    def japanese_corrected(self) -> bool:
+        return bool(self.ocr_text) and text_key(self.ocr_text) != self.key \
+            or bool(self.ocr_speaker) and self.ocr_speaker != self.speaker
 
     @property
     def key(self) -> str:
@@ -154,7 +163,10 @@ class TranslationStore:
         tmp.replace(self.path)
         self.version += 1
 
-    def _put(self, text: str, en: str, source: str, speaker: str | None) -> TranslationRecord:
+    def _put(self, text: str, en: str, source: str, speaker: str | None,
+             reading: tuple[str, str | None] | None = None) -> TranslationRecord:
+        """`reading`: (text, speaker) as OCR first read them, when the Japanese was
+        corrected; None keeps what the record had."""
         key = text_key(text)
         if not key:
             raise ValueError("no Japanese text")
@@ -166,20 +178,23 @@ class TranslationStore:
                 ja=text.strip()[:MAX_TEXT], en=en.strip()[:MAX_TEXT], source=source,
                 speaker=(speaker or "").strip(), created=old.created if old else now,
                 updated=now, contributor=self._contributor() or (old.contributor if old else ""),
-                category=old.category if old else "")
+                category=old.category if old else "",
+                ocr_text=(reading[0] if reading else (old.ocr_text if old else ""))[:MAX_TEXT],
+                ocr_speaker=(reading[1] or "") if reading else (old.ocr_speaker if old else ""))
             # a record from a pack that you change becomes your own
             records[key] = rec
             self._save()
             return rec
 
-    def save_correction(self, text: str, en: str, speaker: str | None = None
-                        ) -> TranslationRecord:
+    def save_correction(self, text: str, en: str, speaker: str | None = None,
+                        reading: tuple[str, str | None] | None = None) -> TranslationRecord:
         """Edit translation: your corrected translation of `text`."""
-        return self._put(text, en, EDITED, speaker)
+        return self._put(text, en, EDITED, speaker, reading)
 
-    def confirm(self, text: str, en: str, speaker: str | None = None) -> TranslationRecord:
+    def confirm(self, text: str, en: str, speaker: str | None = None,
+                reading: tuple[str, str | None] | None = None) -> TranslationRecord:
         """✓ Good translation / Save Undo: DeepL's translation is right (not shared)."""
-        return self._put(text, en, CONFIRMED, speaker)
+        return self._put(text, en, CONFIRMED, speaker, reading)
 
     def remove(self, text: str) -> bool:
         with self._lock:

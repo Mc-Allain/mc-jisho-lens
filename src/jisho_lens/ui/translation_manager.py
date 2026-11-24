@@ -34,6 +34,7 @@ from jisho_lens.ui.pack_review import (
     _HtmlDelegate,
     diff_html,
     fit_rows,
+    inline_diff_html,
     keep_rows_fitted,
     plain_tooltip,
 )
@@ -51,6 +52,20 @@ def _when(created: float) -> str:
 
 def _source(r: TranslationRecord) -> str:
     return r.source_pack if r.source_pack_id else "own data"
+
+
+def japanese_html(r: TranslationRecord, names=None) -> str:
+    """The speaker (and English name) over the Japanese, the changes from what OCR first read
+    highlighted in place (red removed, green added); no highlight when nothing changed."""
+    name = names(r.speaker) if names and r.speaker else None
+    speaker = ""
+    if r.speaker or r.ocr_speaker:
+        shown = inline_diff_html(r.ocr_speaker or r.speaker, r.speaker) if r.speaker \
+            else f"<span style='text-decoration:line-through'>{html.escape(r.ocr_speaker)}</span>"
+        speaker = (f"<span style='color:#a9cfff;font-weight:bold'>{shown}"
+                   + (f" · {html.escape(name)}" if name else "") + "</span><br>")
+    text = inline_diff_html(r.ocr_text, r.ja) if r.ocr_text else html.escape(r.ja)
+    return speaker + text.replace("\n", "<br>")
 
 
 def translation_html(r: TranslationRecord, deepl: str | None, english: str | None = None
@@ -153,8 +168,7 @@ class EditTranslationsDialog(QDialog):
 
     def _show(self) -> None:
         r = self.records[self.index]
-        speaker = f"{r.speaker}: " if r.speaker else ""
-        self.japanese.setText(speaker + r.ja)
+        self.japanese.setText(f"<div style='font-size:18px'>{japanese_html(r)}</div>")
         deepl = self._deepl_of(r.ja)
         self.deepl.setText(deepl or "(not cached: Translate in the text window asks DeepL)")
         kept = self.changes.get(r.key)
@@ -367,12 +381,9 @@ class TranslationManagerWindow(QDialog):
         tick.setCheckState(Qt.CheckState.Checked if r.key in self._ticked
                            else Qt.CheckState.Unchecked)
         self.table.setItem(i, COL_TICK, tick)
-        ja = item()
-        name = self.store.name(r.speaker)
-        speaker = (f"<span style='color:#a9cfff;font-weight:bold'>{html.escape(r.speaker)}"
-                   + (f" · {html.escape(name)}" if name else "") + "</span><br>"
-                   if r.speaker else "")
-        ja.setData(_HTML, speaker + html.escape(r.ja).replace("\n", "<br>"))
+        ja = item("", "Changes from what OCR first read: red removed, green added"
+                  if r.japanese_corrected else "")
+        ja.setData(_HTML, japanese_html(r, self.store.name))
         self.table.setItem(i, COL_JAPANESE, ja)
         en = item()
         en.setData(_HTML, translation_html(r, self._deepl_of(r.ja)))

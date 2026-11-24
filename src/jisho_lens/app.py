@@ -740,7 +740,7 @@ class JishoLens:
         """An answer changed in Manage OCR data: its History captures show it (text and
         speaker's name), and (while collecting) the fix is learned like an Edit. A changed
         Japanese text with a corrected translation asks whether to keep it for the new text."""
-        self._carry_translation(self._capture_text_of(sample_id), text)
+        self._carry_translation(self._capture_text_of(sample_id), text, sample_id)
         self.history.sync_text(sample_id, text)
         self.history.sync_speaker(sample_id, speaker)
         if not self.settings.data.collecting:
@@ -779,7 +779,8 @@ class JishoLens:
                 return "\n".join(capture.lines)
         return None
 
-    def _carry_translation(self, old_text: str | None, new_text: str) -> None:
+    def _carry_translation(self, old_text: str | None, new_text: str,
+                           sample_id: str | None = None) -> None:
         """Manage OCR data changed a Japanese text: if the old text has a corrected
         translation and the new one none, ask to keep it for the new text (otherwise DeepL
         translates the new text when it is shown). The old text keeps its own."""
@@ -792,7 +793,9 @@ class JishoLens:
             return
         parent = getattr(self, "_data_manager", None) or self._window
         if ask_keep_translation(parent, old.en) == "keep":
-            self.tl_records.save_correction(new_text, old.en, old.speaker)
+            sample = self.ocr_data.get(sample_id) if sample_id else None
+            self.tl_records.save_correction(new_text, old.en, old.speaker,
+                                            _reading_of(sample))
             self._on_translations_managed()
 
     def open_translation_manager(self) -> None:
@@ -1239,6 +1242,8 @@ class JishoLens:
             choice = ask_keep_translation(self.window, old_record.en)
             if choice == "keep":
                 saved = self.tl_records.save_correction(new_text, old_record.en,
+                                                        reading=self._original_reading(True),
+                                                        speaker=
                                                         self.window._speaker)
                 self._show_english(saved.en, saved.source)
                 self._update_data_label()
@@ -1298,12 +1303,12 @@ class JishoLens:
             if record is not None and record.is_fix:
                 self.tl_records.remove(text)  # back to DeepL's: no correction
             if undone:  # Save Edit after Undo Fix keeps DeepL's (like Save Undo)
-                self.tl_records.confirm(text, english, speaker)
+                self.tl_records.confirm(text, english, speaker, self._original_reading())
                 status, kind = "Undo saved ✓", "confirmed"
             else:
                 status, kind = "Edited · same as DeepL (no fix)", "deepl"
         else:
-            self.tl_records.save_correction(text, english, speaker)
+            self.tl_records.save_correction(text, english, speaker, self._original_reading())
             status, kind = "Translation corrected", "edited"
         self._show_english(english, kind)
         self.window.status_label.setText(status)
@@ -1315,7 +1320,7 @@ class JishoLens:
         if not text.strip() or not english:
             return
         undone = self._tl_undone
-        self.tl_records.confirm(text, english, self.window._speaker)
+        self.tl_records.confirm(text, english, self.window._speaker, self._original_reading())
         self._tl_undone = False
         self._show_english(english, "confirmed")
         self.window.status_label.setText("Undo saved ✓" if undone else
@@ -1339,6 +1344,25 @@ class JishoLens:
         if record is not None:
             self._show_english(record.en, record.source)
         self._update_translate_button()
+
+    def _original_reading(self, from_capture: bool = False) -> tuple[str, str | None] | None:
+        """What OCR first read for the capture on screen, when its Japanese was corrected
+        (text or name): from its OCR data sample. With `from_capture` (a corrected
+        translation kept after editing the Japanese) also from this capture's OCR result
+        when there is no OCR data."""
+        sample = self.ocr_data.get(self._sample_id) if self._sample_id else None
+        reading = _reading_of(sample)
+        if reading is not None or not from_capture:
+            return reading
+        if self._ocr_lines is None:
+            return None
+        from jisho_lens.core.translation import text_key
+
+        ocr_text, shown = "\n".join(self._ocr_lines), self.window.text()
+        if text_key(ocr_text) != text_key(shown) \
+                or (self._ocr_speaker or None) != (self.window._speaker or None):
+            return ocr_text, self._ocr_speaker
+        return None
 
     def _update_translate_button(self) -> None:
         if self._window is None:
@@ -1402,6 +1426,15 @@ class JishoLens:
         self.tray.hide()
         self.server.close()
         self.app.quit()
+
+
+def _reading_of(sample) -> tuple[str, str | None] | None:
+    """(text, speaker) as OCR read them, when the sample's Japanese or name was corrected."""
+    if sample is None or sample.truth is None:
+        return None
+    if sample.same_as_ocr and not sample.speaker_fixed:
+        return None
+    return "\n".join(sample.ocr_lines()), sample.speaker
 
 
 def ask_keep_translation(parent, english: str) -> str | None:
