@@ -170,6 +170,17 @@ class JishoLens:
         self._check_word_splitting()
         self._preload()
 
+        # Translation (DeepL): the key in Credential Manager, a local DeepL cache
+        from jisho_lens.core.translation import DeepLCache, TranslationService, default_store
+
+        tr = self.settings.translation
+        self.translation = TranslationService(default_store(), DeepLCache(max_mb=tr.cache_mb),
+                                              tr.target)
+        self.translation.finished.connect(self._on_translated)
+        self._translation_job: int | None = None  # the request for the text on screen
+        self._translation_failed = False
+        QTimer.singleShot(1500, self._ask_for_key_once)
+
         self._build_tray()
 
         self.hotkeys = HotkeyManager(app)
@@ -208,9 +219,11 @@ class JishoLens:
             w.undo_corrections_requested.connect(self._undo_corrections)
             w.redo_corrections_requested.connect(self._redo_corrections)
             w.favorite_toggled.connect(self._on_favorite)
+            w.translate_requested.connect(self._translate_clicked)
             w.geometry_changed.connect(self._save_geometry)
             self._window = w
             self._update_data_label()
+            self._update_translate_button()
             # windows opened from the tray before the text window existed
             for child in (self._settings_window, self._history_window,
                           getattr(self, "_about", None)):
@@ -522,6 +535,7 @@ class JishoLens:
         self._show_analysis(lines, analysis, speaker, status)
         self.window.set_corrections(len(self._applied) or (1 if known else 0))
         self._record(outcome, lines, speaker)
+        self._translate_shown(auto=True)  # auto translate: each capture as soon as read
 
     def _known_fix(self, outcome: OcrOutcome) -> tuple[list[str], str | None] | None:
         """Your fix of this exact sentence: (lines, speaker's name) to show, or None (see
@@ -632,6 +646,8 @@ class JishoLens:
         if not self._sample_id:
             return
         undone = self._undone
+        fixed_english = self._fixed_view[6] if undone and self._fixed_view else None
+        fixed_lines = list(self._fixed_view[0]) if undone and self._fixed_view else []
         text, speaker = self.window.text(), self.window._speaker or None
         sample = self.ocr_data.get(self._sample_id)
         self.ocr_data.set_truth(self._sample_id, text, "confirmed")
@@ -650,6 +666,9 @@ class JishoLens:
         self.window.set_corrections(0)
         self._prune_corrections()  # a replaced fix: its learned corrections go
         self.window.status_label.setText("Undo saved ✓" if undone else "Saved as correct ✓")
+        if undone and fixed_english and self.window.english is None:
+            # the Japanese saved is not the one that was translated: ask (Phase 5)
+            self._after_japanese_change(fixed_lines, True, None)
         self._update_confirm()
         self._update_data_label()
         if self._history_window is not None:
@@ -777,6 +796,7 @@ class JishoLens:
         self._show_analysis(capture.lines, analysis, capture.speaker, f"History · {when}")
         self._update_confirm()
         self._update_favorite()
+        self._translate_shown(auto=False)  # reopening isn't a capture: cached or on demand
 
     def _show_analysis(self, lines, analysis, speaker, status) -> None:
         if analysis.warning:
@@ -788,9 +808,12 @@ class JishoLens:
         self._fixed_view = None
         before = list(self.window._lines)  # the text as shown before this edit
         old_speaker = self.window._speaker or None
+        had_translation = self._has_translation()
+        old_english = self.window.english
         a = self.settings.analysis
         analysis = analyze_text(lines, a.word_splitting, a.dictionary_active)
         self._show_analysis(lines, analysis, speaker, "Edited")
+        self._after_japanese_change(before, had_translation, old_english)
         self.window.set_corrections(0)
         text = "\n".join(lines)
         if self._capture_id is not None:
@@ -887,7 +910,7 @@ class JishoLens:
             return
         w = self.window
         self._fixed_view = (list(w._lines), w._tokens, w._speaker, w.status_label.text(),
-                            w._dictionary, list(self._applied))
+                            w._dictionary, list(self._applied), w.english)
         a = self.settings.analysis
         analysis = analyze_text(self._ocr_lines, a.word_splitting, a.dictionary_active)
         self._show_analysis(self._ocr_lines, analysis, self._ocr_speaker,
@@ -895,18 +918,23 @@ class JishoLens:
         self._undone = True
         self.window.set_corrections(0, redo=True)
         self._update_confirm()
+        self._translate_shown(auto=False)  # only looking: the cached translation, if any
 
     def _redo_corrections(self) -> None:
         """Redo Fix: show the fix again, exactly as before Undo Fix."""
         if self._fixed_view is None:
             return
-        lines, tokens, speaker, status, dictionary, applied = self._fixed_view
+        lines, tokens, speaker, status, dictionary, applied, english = self._fixed_view
         self._fixed_view = None
         self.window.show_text(lines, tokens, speaker, status, dictionary)
         self._applied = applied
         self._undone = False
         self.window.set_corrections(max(1, len(applied)))
         self._update_confirm()
+        if english:
+            self._show_english(english)
+        else:
+            self._translate_shown(auto=False)
 
     def _check_word_splitting(self) -> bool:
         """Fall back to plain text when the selected UniDic isn't installed. True if changed."""
@@ -956,7 +984,7 @@ class JishoLens:
             self._settings_window.activateWindow()
             return
         self._settings_window = SettingsWindow(self.settings, self.hotkey_ok, self.corrections,
-                                              self.ocr_data, self.history)
+                                              self.ocr_data, self.history, self.translation)
         self._settings_window.setWindowIcon(app_icon())
         self._settings_window.applied.connect(self._apply_settings)
         self._settings_window.components_changed.connect(self._on_components_changed)
@@ -995,6 +1023,11 @@ class JishoLens:
         if self._window is not None:
             self._window.set_engine_preset(new.ocr.engine, new.ocr.preset)
             self._window.set_font_size(new.window.font_size)
+        if new.translation.cache_mb != old.translation.cache_mb:
+            self.translation.cache.set_limit(new.translation.cache_mb)
+        if self._window is not None and self._window.english:  # auto / show Japanese
+            self._show_english(self._window.english)
+        self._update_translate_button()
         self.settings.save()
         self._update_tray_tooltip()
         self._update_data_label()
@@ -1003,8 +1036,128 @@ class JishoLens:
         self.settings.window.geometry = geometry
         self.settings.save()
 
+    # ---------- translation ----------
+    def _translate_shown(self, auto: bool) -> None:
+        """The translation of the text on screen: the DeepL cache at once; otherwise DeepL
+        when `auto` (a new capture) and auto translate is on; else on demand (Translate)."""
+        self._translation_job, self._translation_failed = None, False
+        text = self.window.text()
+        if not text.strip():
+            self._update_translate_button()
+            return
+        hit = self.translation.cached(text)
+        if hit is not None:
+            self._show_english(hit)
+        elif auto and self.settings.translation.auto and self.translation.has_key():
+            self._request_translation()
+        self._update_translate_button()
+
+    def _request_translation(self) -> None:
+        text = self.window.text()
+        if not text.strip():
+            return
+        self._translation_failed = False
+        self.window.set_translation(None, "Translating…")
+        self._translation_job = self.translation.request(text)
+        self._update_translate_button()
+
+    def _on_translated(self, outcome) -> None:
+        from jisho_lens.core.translation import text_key
+
+        if outcome.job != self._translation_job or self._window is None:
+            return  # an older request, or the window never showed this text
+        if text_key(outcome.text) != text_key(self.window.text()):
+            return  # the text changed meanwhile
+        self._translation_job = None
+        if outcome.english is not None:
+            self._show_english(outcome.english)
+        else:
+            self._translation_failed = True
+            self.window.set_translation(None, outcome.error.reason)
+        self._update_translate_button()
+
+    def _show_english(self, english: str) -> None:
+        tr = self.settings.translation
+        self.window.set_translation(english, hide_japanese=tr.auto and not tr.show_japanese)
+
+    def _has_translation(self) -> bool:
+        """A translation is shown or on its way for the text on screen."""
+        return self._window is not None and (self.window.english is not None
+                                             or self._translation_job is not None)
+
+    def _after_japanese_change(self, before: list[str], had_translation: bool,
+                               old_english: str | None) -> None:
+        """The Japanese was edited: the same text keeps its translation; a changed text
+        asks whether DeepL should translate it (No: no translation is shown)."""
+        from jisho_lens.core.translation import text_key
+
+        self._translation_job, self._translation_failed = None, False
+        if text_key("\n".join(before)) == text_key(self.window.text()):
+            if old_english:
+                self._show_english(old_english)  # only the name or spacing changed
+            self._update_translate_button()
+            return
+        if had_translation and self.window.text().strip():
+            from PySide6.QtWidgets import QMessageBox
+
+            if QMessageBox.question(
+                    self.window, "Translation",
+                    "The Japanese changed. Ask DeepL to translate the corrected Japanese?",
+                    defaultButton=QMessageBox.StandardButton.Yes) \
+                    == QMessageBox.StandardButton.Yes:
+                if self.translation.has_key() or self.translation.cached(self.window.text()):
+                    hit = self.translation.cached(self.window.text())
+                    if hit is not None:
+                        self._show_english(hit)
+                    else:
+                        self._request_translation()
+        self._update_translate_button()
+
+    def _update_translate_button(self) -> None:
+        if self._window is None:
+            return
+        w = self.window
+        if not w.text().strip() or w.english is not None or self._translation_job is not None:
+            w.set_translate_button(None)
+        elif not self.translation.has_key():
+            w.set_translate_button("add_key")
+        else:
+            w.set_translate_button("again" if self._translation_failed else "translate")
+
+    def _translate_clicked(self) -> None:
+        if not self.translation.has_key():
+            if not self.open_key_dialog():
+                return
+        self._request_translation()
+
+    def open_key_dialog(self, first: bool = False) -> bool:
+        """Enter the DeepL key; True when one was saved."""
+        from jisho_lens.ui.deepl_key import DeepLKeyDialog
+
+        parent = self._window if self._window is not None and self._window.isVisible() \
+            else None
+        dlg = DeepLKeyDialog(self.translation.keys, parent, first=first)
+        dlg.setWindowIcon(app_icon())
+        dlg.exec()
+        self._update_translate_button()
+        return dlg.saved
+
+    def _ask_for_key_once(self) -> None:
+        """First launch: ask for the DeepL key once (skippable)."""
+        tr = self.settings.translation
+        if tr.key_asked:
+            return
+        tr.key_asked = True
+        self.settings.save()
+        if not self.translation.has_key():
+            self.open_key_dialog(first=True)
+
     # ---------- quit ----------
     def quit(self) -> None:
+        try:
+            self.translation.cache.flush()
+        except OSError:
+            log.exception("saving the DeepL cache failed")
         self.history.close()
         self.hotkeys.unregister()
         self.ocr.shutdown()

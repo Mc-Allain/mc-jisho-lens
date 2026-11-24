@@ -51,7 +51,12 @@ BUTTON_COLORS = {
     "display": "#6fb3e0",  # Furigana, Romaji
     "settings": "#8a8f99",
     "cancel": "#c96b6b",  # Cancel while editing
+    "translate": "#e07bb0",  # Translate / Add DeepL key
 }
+
+# what the Translate button offers: hidden when the translation is shown automatically
+TRANSLATE_TEXTS = {"translate": "Translate", "add_key": "Add DeepL key",
+                   "again": "Translate again"}
 
 
 def _rgba(color: str, alpha: float) -> str:
@@ -183,7 +188,15 @@ class GroupFlow(QLayout):
 
     # ---- placing
     def _shown(self):
-        return [(d, g) for d, g in self._items if not g.widget().isHidden()]
+        """Groups with something to show (a group whose buttons are all hidden, like
+        Translate while the translation is shown, takes no room and no divider)."""
+        def visible(box) -> bool:
+            row = box.layout()
+            return not box.isHidden() and any(
+                (w := row.itemAt(i).widget()) is not None and not w.isHidden()
+                for i in range(row.count()))
+
+        return [(d, g) for d, g in self._items if visible(g.widget())]
 
     def one_row_width(self) -> int:
         """The width everything needs on one row."""
@@ -226,9 +239,12 @@ class GroupFlow(QLayout):
                 x += lead + w
             y += height + (self.SPACING if n < len(rows) - 1 else 0)
         if apply:  # dividers at the start of a row (or of hidden groups) aren't drawn
-            for d, _g in self._items:
+            shown = {id(g) for _d, g in self._shown()}
+            for d, g in self._items:
                 if d is not None and id(d) in hidden:
                     d.setGeometry(QRect())
+                if id(g) not in shown:  # an empty group takes no room (nor paints over)
+                    g.setGeometry(QRect())
         return y - rect.y()
 
 
@@ -271,6 +287,7 @@ class MainWindow(QWidget):
     text_edited = Signal(list, object)  # new lines, speaker's name (None = no speaker)
     geometry_changed = Signal(list)
     display_changed = Signal(bool, bool)  # furigana, romaji
+    translate_requested = Signal()  # Translate / Add DeepL key / Translate again
 
     def __init__(self, font_size: int = 22, furigana: bool = True, romaji: bool = False) -> None:
         super().__init__(
@@ -288,6 +305,11 @@ class MainWindow(QWidget):
         self._speaker: str | None = None
         self._message: tuple[str, bool] | None = None
         self._dictionary: PageDictionary | None = None
+        # the translation shown below the text (or instead of it), and a note
+        # ("Translating…", why there is none)
+        self._english: str | None = None
+        self._english_note = ""
+        self._hide_japanese = False
 
         self.speaker_label = QLabel()
         self.speaker_label.setStyleSheet("color: #a9cfff; font-weight: bold; font-size: 15px;")
@@ -393,8 +415,12 @@ class MainWindow(QWidget):
         # groups: capture | the text | keeping it (OCR data, favorites, History); a group
         # that doesn't fit goes to the next row (no overlapping buttons on a narrow window)
         self.actions_bar = QWidget()
+        self.translate_btn = QPushButton("Translate")
+        self.translate_btn.setToolTip("Translate this text to English (DeepL)")
+        self.translate_btn.clicked.connect(lambda _checked=False: self.translate_requested.emit())
         self.actions_flow = GroupFlow([
             (self.recapture_btn,), (self.edit_btn, self.cancel_edit_btn, self.copy_btn),
+            (self.translate_btn,),
             (self.confirm_btn, self.favorite_btn, self.history_btn)])
         self.actions_bar.setLayout(self.actions_flow)
         # groups: reading again (engine, image filter, Retry) | settings
@@ -425,11 +451,13 @@ class MainWindow(QWidget):
             "undo": (self.undo_btn, self.redo_btn),
             "display": (self.furigana_btn, self.romaji_btn),
             "settings": (self.settings_btn,),
+            "translate": (self.translate_btn,),
         }
         # every text a button can show (its width must fit the widest one, in bold)
         texts = {self.edit_btn: ("Edit", "Save Edit"),
                  self.favorite_btn: ("☆ Favorite", "★ Favorite"),
-                 self.confirm_btn: ("✓ Correct", "✓ Saved", "Save Undo")}
+                 self.confirm_btn: ("✓ Correct", "✓ Saved", "Save Undo"),
+                 self.translate_btn: tuple(TRANSLATE_TEXTS.values())}
         for role, buttons in roles.items():
             for b in buttons:
                 b.setProperty("role", role)
@@ -477,6 +505,7 @@ class MainWindow(QWidget):
 
     def show_message(self, message: str, error: bool = False) -> None:
         self._tokens, self._lines, self._speaker = [], [], None
+        self._english, self._english_note = None, ""
         self._message = (message, error)
         self.speaker_label.setText("")
         self._render()
@@ -486,6 +515,7 @@ class MainWindow(QWidget):
                   status: str | None = None, dictionary: PageDictionary | None = None) -> None:
         self._lines, self._tokens, self._speaker = list(lines), tokens, speaker
         self._dictionary = dictionary
+        self._english, self._english_note = None, ""  # a new text: its translation follows
         has_words = bool(tokens)
         for b in (self.furigana_btn, self.romaji_btn):
             b.setEnabled(has_words)
@@ -501,6 +531,34 @@ class MainWindow(QWidget):
     def text(self) -> str:
         return "\n".join(self._lines)
 
+    # ---------- translation ----------
+    def set_translation(self, english: str | None, note: str = "",
+                        hide_japanese: bool = False) -> None:
+        """Show `english` below the text, or instead of it with `hide_japanese` (auto
+        translate). Without a translation the text is always shown, with `note` (why)."""
+        self._english, self._english_note = english, note
+        self._hide_japanese = bool(english) and hide_japanese
+        self._render()
+
+    @property
+    def english(self) -> str | None:
+        return self._english
+
+    @property
+    def japanese_hidden(self) -> bool:
+        return self._hide_japanese and bool(self._english)
+
+    def set_translate_button(self, mode: str | None) -> None:
+        """None hides it; "translate", "add_key" or "again"."""
+        self.translate_btn.setVisible(mode is not None)
+        if mode is not None:
+            self.translate_btn.setText(TRANSLATE_TEXTS[mode])
+            self.translate_btn.setToolTip({
+                "translate": "Translate this text to English (DeepL)",
+                "add_key": "Translation needs a DeepL key: add one in Settings",
+                "again": "Ask DeepL again",
+            }[mode])
+
     def _render(self) -> None:
         if self._message is not None:
             message, error = self._message
@@ -509,11 +567,13 @@ class MainWindow(QWidget):
             html = page_for_message("No Japanese text found. Try Retry with another engine or "
                                     "preset, or Edit.", self._font_size)
         elif not self._tokens:
-            html = page_for_plain(self._lines, self._font_size)
+            html = page_for_plain(self._lines, self._font_size, self._english,
+                                  self._english_note, self.japanese_hidden)
         else:
             html = page_for_tokens(self._tokens, self._font_size,
                                    self.furigana_btn.isChecked(), self.romaji_btn.isChecked(),
-                                   self._dictionary)
+                                   self._dictionary, self._english, self._english_note,
+                                   self.japanese_hidden)
         self.view.setHtml(html)
 
     def _display_toggled(self) -> None:
@@ -565,7 +625,7 @@ class MainWindow(QWidget):
 
     def _set_buttons_enabled(self, enabled: bool) -> None:
         for w in (self.recapture_btn, self.edit_btn, self.copy_btn, self.retry_btn,
-                  self.confirm_btn):
+                  self.confirm_btn, self.translate_btn):
             w.setEnabled(enabled)
 
     # ---------- edit / copy ----------
@@ -660,6 +720,13 @@ class MainWindow(QWidget):
                      else QBoxLayout.Direction.TopToBottom)
         if self.bottom.direction() != direction:
             self.bottom.setDirection(direction)
+        # each bar reserves the height of its rows (the window layout doesn't ask the flows
+        # for height-for-width, so wrapped rows would otherwise overlap)
+        width = room if direction == QBoxLayout.Direction.TopToBottom else 10**6
+        for bar, flow in ((self.actions_bar, self.actions_flow), (self.ocr_bar, self.ocr_flow)):
+            height = flow.heightForWidth(width)
+            if bar.minimumHeight() != height:
+                bar.setMinimumHeight(height)
 
     def _emit_geometry(self) -> None:
         g = self.geometry()

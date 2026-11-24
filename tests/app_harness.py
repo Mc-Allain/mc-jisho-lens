@@ -64,9 +64,14 @@ class FakeOcr(QObject):
 
 
 class AppHarness:
-    def __init__(self, folder: Path, collect: str = "yes") -> None:
+    def __init__(self, folder: Path, collect: str = "yes", key: str = "",
+                 auto_translate: bool = True, deepl=None) -> None:
+        """`key`: the DeepL key (in memory; never your real one). `deepl`: a fake DeepL
+        HTTP layer (nothing is ever sent to DeepL from tests)."""
         self.folder = Path(folder)
         self.collect = collect
+        self.key, self.auto_translate = key, auto_translate
+        self.deepl = deepl or (lambda *a: (_ for _ in ()).throw(OSError("no DeepL in tests")))
 
     # ---------- setup
     def __enter__(self) -> AppHarness:
@@ -77,6 +82,8 @@ class AppHarness:
         s.data.collect = self.collect
         s.analysis.word_splitting = "none"
         s.capture.show_hotkey = ""
+        s.translation.key_asked = True  # no first-launch key prompt
+        s.translation.auto = self.auto_translate
         s.save()
         self.qapp = QApplication.instance() or QApplication([])
         self.qapp.setQuitOnLastWindowClosed(False)
@@ -86,7 +93,13 @@ class AppHarness:
         self._real_service = appmod.OcrService
         self.ocr = FakeOcr()
         appmod.OcrService = lambda: self.ocr
+        import jisho_lens.core.translation as tr
+        from jisho_lens.core.translation import MemoryKeyStore
+
+        self._real_store = tr.default_store
+        tr.default_store = lambda: MemoryKeyStore(self.key)
         self.lens = appmod.JishoLens(self.qapp)
+        self.lens.translation._http = self.deepl
         self.lens.hotkeys.unregister()  # don't hold the user's hotkeys during tests
         self.w = self.lens.window
         self.w.show()
@@ -96,6 +109,9 @@ class AppHarness:
 
     def __exit__(self, *exc) -> None:
         self.appmod.OcrService = self._real_service
+        import jisho_lens.core.translation as tr
+
+        tr.default_store = self._real_store
         for window in (self.lens._history_window, getattr(self.lens, "_data_manager", None)):
             if window is not None:
                 window.close()

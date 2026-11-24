@@ -156,7 +156,7 @@ With no UniDic installed there is no word splitting: the window shows plain OCR 
   - When there is no translation (no key, no network, quota used up, error) the captured text is shown, with the reason.
 - Without a key, the app still works; the Translate button shows "Add a DeepL key in Settings".
 - First launch asks for the key (skippable).
-- Key stored in Windows Credential Manager (`keyring`), not in plain-text config.
+- Key stored in Windows Credential Manager (Win32 credential API), not in plain-text config.
 - **DeepL cache**: every DeepL translation is kept on this computer per Japanese text, so the same text again is shown at once without asking DeepL (fast, no quota, works offline). Size limit in Settings; never in translation packs.
 - **Translation data** (local only; works like OCR data, see §3.1 and PLAN Phase 5):
   - **Translation records** (corrected translations, and DeepL translations marked ✓), stored separately from OCR data and History and linked only by the Japanese text: one per Japanese text (ignoring spaces and line breaks) with the Japanese, speaker name, the corrected translation and name translation, category, source pack, contributor ID. DeepL's translations stay in the DeepL cache, not in records.
@@ -250,7 +250,7 @@ The core never imports a module directly; it only talks through these points. A 
 | Image processing | Pillow / OpenCV (headless) |
 | Analysis | `fugashi` + full UniDic 3.1 (`unidic` package), `cutlet` |
 | Dictionary | JMdict + KANJIDIC2 → SQLite (build script in repo) |
-| Translation | DeepL API (`deepl` package) |
+| Translation | DeepL API over HTTPS (Python's `urllib`; no extra package) |
 | Secrets | `keyring` |
 | Anki | AnkiConnect over HTTP (`httpx`) |
 | TTS | Windows speech (`winrt` Windows.Media.SpeechSynthesis) |

@@ -39,11 +39,12 @@ ON_CAPTURE = [
 
 class SettingsWindow(QDialog):
     applied = Signal(object)  # Settings
+    key_checked = Signal(str)  # the result of Check key (from a background thread)
     components_changed = Signal(list)  # component ids installed / removed
     data_changed = Signal()  # collected data was deleted
 
     def __init__(self, settings: Settings, hotkey_ok: bool = True, corrections=None,
-                 data=None, history=None) -> None:
+                 data=None, history=None, translation=None) -> None:
         super().__init__(None)  # stacking: see _ChildrenOnTop in app.py
         self.setWindowTitle("Jisho Lens settings")
         self._settings = copy.deepcopy(settings)
@@ -129,6 +130,48 @@ class SettingsWindow(QDialog):
         collect_note.setStyleSheet("color: #8a8f99;")
         self._collect_note = collect_note
 
+        # Translation (DeepL): the key lives in Windows Credential Manager
+        self._translation = translation
+        tr = settings.translation
+        self.key_status = QLabel()
+        self.key_set_btn = QPushButton("Set key…")
+        self.key_set_btn.clicked.connect(lambda _checked=False: self._set_key())
+        self.key_remove_btn = QPushButton("Remove")
+        self.key_remove_btn.setToolTip("Remove the DeepL key from this computer")
+        self.key_remove_btn.clicked.connect(lambda _checked=False: self._remove_key())
+        self.key_check_btn = QPushButton("Check")
+        self.key_check_btn.setToolTip("Ask DeepL whether the key works, and how much of this "
+                                      "month's quota is used")
+        self.key_check_btn.clicked.connect(lambda _checked=False: self._check_key())
+        self.key_checked.connect(self._key_check_done)
+        self.auto_translate = QCheckBox("Auto translate each capture")
+        self.auto_translate.setChecked(tr.auto)
+        self.auto_translate.setToolTip("On: each capture is translated as soon as it is read. "
+                                       "Off: the Translate button translates when you ask.")
+        self.show_japanese = QCheckBox("Show the captured text with the translation")
+        self.show_japanese.setChecked(tr.show_japanese)
+        self.show_japanese.setToolTip("With auto translate the captured Japanese is hidden "
+                                      "unless this is on (without a translation it is always "
+                                      "shown).")
+        self.auto_translate.toggled.connect(self.show_japanese.setEnabled)
+        self.show_japanese.setEnabled(tr.auto)
+        self.cache_limit = QSpinBox()
+        self.cache_limit.setRange(0, 10000)
+        self.cache_limit.setSpecialValueText("No limit")
+        self.cache_limit.setSuffix(" MB")
+        self.cache_limit.setValue(tr.cache_mb)
+        self.cache_limit.setToolTip("DeepL translations are kept on this computer so the same "
+                                    "text is shown at once without asking DeepL again. When "
+                                    "full, the least recently used go first.")
+        self.cache_clear_btn = QPushButton("Clear cache")
+        self.cache_clear_btn.clicked.connect(lambda _checked=False: self._clear_cache())
+        self.cache_note = QLabel()
+        self.cache_note.setStyleSheet("color: #8a8f99;")
+        for w in (self.key_set_btn, self.key_remove_btn, self.key_check_btn,
+                  self.cache_clear_btn):
+            w.setEnabled(translation is not None)
+        self._show_key_state()
+
         # Word splitting: None or an installed UniDic. Dictionaries are used when installed.
         self.splitting = QComboBox()
         self.splitting_hint = QLabel()
@@ -163,6 +206,19 @@ class SettingsWindow(QDialog):
         data_buttons.addWidget(self.delete_data_btn)
         data_buttons.addStretch(1)
         form.addRow("", data_buttons)
+        key_row = QHBoxLayout()
+        key_row.addWidget(self.key_status, 1)
+        key_row.addWidget(self.key_set_btn)
+        key_row.addWidget(self.key_remove_btn)
+        key_row.addWidget(self.key_check_btn)
+        form.addRow("DeepL key", key_row)
+        form.addRow("Translation", self.auto_translate)
+        form.addRow("", self.show_japanese)
+        cache_row = QHBoxLayout()
+        cache_row.addWidget(self.cache_limit)
+        cache_row.addWidget(self.cache_clear_btn)
+        cache_row.addWidget(self.cache_note, 1)
+        form.addRow("DeepL cache", cache_row)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -232,6 +288,77 @@ class SettingsWindow(QDialog):
             self.data_changed.emit()
             QMessageBox.information(self, "Delete collected data", "Collected data deleted.")
 
+    # ---------- DeepL key and cache
+    def _show_key_state(self, note: str = "") -> None:
+        t = self._translation
+        key = t.key() if t is not None else ""
+        if key:
+            from jisho_lens.core.translation import is_free_key
+
+            state = f"Saved ({'Free' if is_free_key(key) else 'Pro'})"
+        else:
+            state = "Not set: translation is off until you add one"
+        self.key_status.setText(state + (f" · {note}" if note else ""))
+        self.key_set_btn.setText("Change…" if key else "Set key…")
+        self.key_remove_btn.setVisible(bool(key))
+        self.key_check_btn.setVisible(bool(key))
+        if t is not None:
+            n = len(t.cache)
+            self.cache_note.setText(f"{n} translation{'s' if n != 1 else ''} kept")
+
+    def _set_key(self) -> None:
+        from jisho_lens.ui.deepl_key import DeepLKeyDialog
+
+        dlg = DeepLKeyDialog(self._translation.keys, self)
+        dlg.exec()
+        self._show_key_state("saved" if dlg.saved else "")
+
+    def _remove_key(self) -> None:
+        if QMessageBox.question(self, "DeepL key", "Remove the DeepL key from this computer? "
+                                "Translation stops until you add one again.",
+                                defaultButton=QMessageBox.StandardButton.No) \
+                != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            self._translation.keys.delete()
+        except OSError as exc:
+            QMessageBox.warning(self, "DeepL key", f"The key couldn't be removed: {exc}")
+        self._show_key_state()
+
+    def _check_key(self) -> None:
+        import threading
+
+        from jisho_lens.core.translation import TranslationError
+
+        self.key_check_btn.setEnabled(False)
+        self._show_key_state("checking…")
+        provider = self._translation.provider()
+
+        def run() -> None:
+            try:
+                used, limit = provider.usage()
+                note = (f"works · {used:,} of {limit:,} characters used this month"
+                        if limit else f"works · {used:,} characters used this month")
+            except TranslationError as exc:
+                note = exc.reason
+            self.key_checked.emit(note)
+
+        threading.Thread(target=run, daemon=True, name="deepl-check").start()
+
+    def _key_check_done(self, note: str) -> None:
+        self.key_check_btn.setEnabled(True)
+        self._show_key_state(note)
+
+    def _clear_cache(self) -> None:
+        if QMessageBox.question(self, "DeepL cache", "Clear the DeepL cache? Texts are asked "
+                                "from DeepL again next time (your corrected translations "
+                                "are not affected).",
+                                defaultButton=QMessageBox.StandardButton.No) \
+                != QMessageBox.StandardButton.Yes:
+            return
+        self._translation.cache.clear()
+        self._show_key_state()
+
     def _open_corrections(self) -> None:
         from jisho_lens.ui.corrections_dialog import CorrectionsDialog
 
@@ -268,6 +395,9 @@ class SettingsWindow(QDialog):
         self._settings.analysis.word_splitting = self.splitting.currentData() or "none"
         self._settings.history.keep_last = self.history_keep.value()
         self._settings.data.max_mb = self.data_limit.value()
+        self._settings.translation.auto = self.auto_translate.isChecked()
+        self._settings.translation.show_japanese = self.show_japanese.isChecked()
+        self._settings.translation.cache_mb = self.cache_limit.value()
         if self.collect.isChecked():
             self._settings.data.collect = "yes"
         elif self._settings.data.collect == "yes":

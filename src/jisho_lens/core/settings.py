@@ -61,6 +61,17 @@ class DataSettings:
 
 
 @dataclass
+class TranslationSettings:
+    """DeepL (the key itself is in Windows Credential Manager, never here)."""
+
+    auto: bool = True  # translate each capture as soon as it is read
+    show_japanese: bool = False  # with auto translate: show the captured text too
+    cache_mb: int = 10  # DeepL cache size (0 = no limit)
+    key_asked: bool = False  # the first-launch key question was shown
+    target: str = "EN-US"
+
+
+@dataclass
 class WindowSettings:
     # x, y, width, height in Qt logical pixels; empty = place automatically
     geometry: list[int] = field(default_factory=list)
@@ -80,6 +91,7 @@ class Settings:
     window: WindowSettings = field(default_factory=WindowSettings)
     history: HistorySettings = field(default_factory=HistorySettings)
     data: DataSettings = field(default_factory=DataSettings)
+    translation: TranslationSettings = field(default_factory=TranslationSettings)
 
     @classmethod
     def load(cls, path: Path | None = None) -> Settings:

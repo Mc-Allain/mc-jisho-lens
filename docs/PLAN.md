@@ -192,14 +192,16 @@ Phase 4 notes (2026-11-22):
 ## Phase 5 — Translation (DeepL)
 Built as ordinary code, like the Dictionary; Phase 7 turns it into a module.
 
-- [ ] Translation provider interface (core service).
-- [ ] DeepL provider; Free/Pro detection; key in Credential Manager.
-- [ ] First-launch key prompt (skippable); "Add a DeepL key" state on the button.
-- [ ] **DeepL cache**: every DeepL translation is kept on this computer per Japanese text (ignoring spaces and line breaks), so the same text again is shown at once without asking DeepL (fast, no quota, works offline). Size limit in Settings (oldest dropped first). The cache is never put in translation packs. Error messages for no network / quota exceeded.
-- [ ] **Auto translate** (Settings, on by default): each capture is translated as soon as it is read.
+- [x] Translation provider interface (core service).
+- [x] DeepL provider; Free/Pro detection; key in Credential Manager.
+- [x] First-launch key prompt (skippable); "Add a DeepL key" state on the button.
+- [x] **DeepL cache**: every DeepL translation is kept on this computer per Japanese text (ignoring spaces and line breaks), so the same text again is shown at once without asking DeepL (fast, no quota, works offline). Size limit in Settings (oldest dropped first). The cache is never put in translation packs. Error messages for no network / quota exceeded.
+- [x] **Auto translate** (Settings, on by default): each capture is translated as soon as it is read.
   - Auto translate on: the window shows the English; the captured Japanese text is **hidden by default**. A setting "Show the captured text with the translation" (off by default) shows both.
   - Auto translate off: the captured text is always shown; the Translate button translates on demand.
   - No key, no network or an error: the captured text is shown (never an empty window), with the reason.
+
+Phase 5 part 1 notes (2026-11-24): `core/translation/` has the provider interface, DeepL over HTTPS with Python's `urllib` (no `deepl` package; Free keys ending in `:fx` use api-free.deepl.com), the key in Windows Credential Manager through the Win32 credential API (no `keyring` package), the DeepL cache (`translation-data/deepl-cache.json`, least recently used dropped first, 10 MB by default) and a background service. The window shows the English below the text, or instead of it with auto translate (Settings → Show the captured text with the translation); a **Translate** button appears when there is no translation (Translate / Add DeepL key / Translate again after an error). Editing the Japanese asks whether DeepL should translate it (No: no translation shown); only the name or spacing changed keeps it. Undo Fix / Redo Fix show the cached translation of the text shown; Save Undo asks when none is shown. Reopening from History uses the cache only. Settings: DeepL key (Set / Change / Remove / Check, with this month's usage), Auto translate, Show the captured text, DeepL cache size and Clear cache. Bottom bar: a group whose buttons are all hidden takes no room or divider, and wrapped rows reserve their height. Checked: `tests/test_translation_core.py` (32, fake DeepL; one real Credential Manager round trip under a throwaway name), `tests/test_translation_window.py` (24, real clicks).
 
 **Translation data** (corrected translations, working like OCR data in Phase 4; local only, nothing is sent anywhere unless you export a pack and share it yourself):
 - [ ] **Translation records** (your corrected translations, and DeepL translations you marked ✓): one per Japanese text (the whole capture as shown, ignoring spaces and line breaks), stored **separately from OCR data** and from History, linked to them only by the Japanese text. Each keeps the Japanese text, the speaker's name, your corrected translation, the corrected name translation, created date, anonymous contributor ID, source pack, category. DeepL's translations are not records: they live in the DeepL cache (shown next to your correction where cached). The cache's size limit never removes a record.
