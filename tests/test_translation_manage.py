@@ -524,3 +524,94 @@ def test_old_records_without_the_field_load(tmp_path):
         "a": {"ja": "寄るぞ", "en": "A", "source": "edited"}}}), encoding="utf-8")
     rec = TranslationStore(tmp_path).get("寄るぞ")
     assert rec.ocr_text == "" and not rec.japanese_corrected
+
+
+# ---------- the original DeepL translation a correction was made from
+def translation_cell(h, ja):
+    m = manager(h)
+    return m.table.item(row_of(m, ja), 2).data(Qt.ItemDataRole.UserRole + 10)
+
+
+def test_keep_after_japanese_edit_keeps_the_real_original(h, monkeypatch):
+    corrected(h)  # DeepL's translation of the old text: DEEPL; yours: MINE
+    keep_answer(monkeypatch, "keep")
+    h.edit([FIXED])
+    rec = h.lens.tl_records.get(FIXED)
+    assert rec.en == MINE and rec.is_fix and rec.deepl == DEEPL
+    cell = translation_cell(h, FIXED)
+    assert "DeepL:" in cell and "Yours:" in cell  # still shown as a correction of DEEPL
+    assert "not cached" not in cell
+    assert h.lens.translation.cached(FIXED) is None  # DeepL wasn't asked for the new text
+
+
+def test_undo_fix_after_keep_shows_the_old_texts_deepl(h, monkeypatch):
+    corrected(h)
+    keep_answer(monkeypatch, "keep")
+    h.edit([FIXED])
+    calls = len(h.lens.translation._http.calls)
+    h.w.tl_undo_btn.click()
+    h.pump()
+    assert h.w.english == DEEPL and h.lens._tl_undone
+    assert len(h.lens.translation._http.calls) == calls  # no new DeepL request
+    h.w.tl_redo_btn.click()
+    assert h.w.english == MINE
+
+
+def test_save_undo_after_keep_keeps_the_original(h, monkeypatch):
+    corrected(h)
+    keep_answer(monkeypatch, "keep")
+    h.edit([FIXED])
+    h.w.tl_undo_btn.click()
+    h.w.tl_confirm_btn.click()  # Save Undo
+    rec = h.lens.tl_records.get(FIXED)
+    assert rec.en == DEEPL and not rec.is_fix and rec.deepl == DEEPL
+
+
+def test_edit_back_to_the_original_is_no_fix(h, monkeypatch):
+    corrected(h)
+    keep_answer(monkeypatch, "keep")
+    h.edit([FIXED])
+    edit_tl(h, DEEPL)  # the old text's DeepL: no correction any more
+    assert h.lens.tl_records.get(FIXED) is None and "same as DeepL" in h.status
+
+
+def test_original_carries_through_two_japanese_edits(h, monkeypatch):
+    corrected(h)
+    keep_answer(monkeypatch, "keep")
+    h.edit([FIXED])
+    h.edit(["村長の家に寄るぞ！"])
+    rec = h.lens.tl_records.get("村長の家に寄るぞ！")
+    assert rec.en == MINE and rec.deepl == DEEPL
+
+
+def test_edit_translation_stores_deepls(h):
+    corrected(h)
+    assert h.lens.tl_records.get(OCR[0]).deepl == DEEPL
+    edit_tl(h, "SECOND")  # saved again: the original stays
+    assert h.lens.tl_records.get(OCR[0]).deepl == DEEPL
+
+
+def test_ask_deepl_after_japanese_edit_is_unchanged(h, monkeypatch):
+    corrected(h)
+    keep_answer(monkeypatch, "deepl")
+    h.lens.translation._http.english = "NEW DEEPL"
+    h.edit([FIXED])
+    settle(h)
+    assert h.w.english == "NEW DEEPL" and h.lens.tl_records.get(FIXED) is None
+
+
+def test_manage_ocr_keep_stores_the_original(h, monkeypatch):
+    corrected(h)
+    keep_answer(monkeypatch, "keep")
+    h.manage_edit(h.lens._sample_id, [FIXED])
+    assert h.lens.tl_records.get(FIXED).deepl == DEEPL
+
+
+def test_records_without_an_original_use_the_cache(tmp_path):
+    import json
+
+    from jisho_lens.core.translation import TranslationStore
+
+    (tmp_path / "records.json").write_text(json.dumps({"format": 1, "records": {
+        "a": {"ja": "寄るぞ", "en": "A", "source": "edited"}}}), encoding="utf-8")
+    assert TranslationStore(tmp_path).get("寄るぞ").deepl == ""

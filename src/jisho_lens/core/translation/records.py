@@ -39,6 +39,9 @@ class TranslationRecord:
     # "" = not corrected, or not known). Kept on this computer only.
     ocr_text: str = ""
     ocr_speaker: str = ""
+    # the DeepL translation your correction was made from (for a text whose Japanese was
+    # edited and the correction kept: the old text's DeepL translation). Local only.
+    deepl: str = ""
 
     @property
     def japanese_corrected(self) -> bool:
@@ -164,7 +167,8 @@ class TranslationStore:
         self.version += 1
 
     def _put(self, text: str, en: str, source: str, speaker: str | None,
-             reading: tuple[str, str | None] | None = None) -> TranslationRecord:
+             reading: tuple[str, str | None] | None = None,
+             original: str | None = None) -> TranslationRecord:
         """`reading`: (text, speaker) as OCR first read them, when the Japanese was
         corrected; None keeps what the record had."""
         key = text_key(text)
@@ -180,21 +184,26 @@ class TranslationStore:
                 updated=now, contributor=self._contributor() or (old.contributor if old else ""),
                 category=old.category if old else "",
                 ocr_text=(reading[0] if reading else (old.ocr_text if old else ""))[:MAX_TEXT],
-                ocr_speaker=(reading[1] or "") if reading else (old.ocr_speaker if old else ""))
+                ocr_speaker=(reading[1] or "") if reading else (old.ocr_speaker if old else ""),
+                # the original DeepL translation: set once, kept when saved again
+                deepl=((old.deepl if old and old.deepl else original) or "")[:MAX_TEXT])
             # a record from a pack that you change becomes your own
             records[key] = rec
             self._save()
             return rec
 
     def save_correction(self, text: str, en: str, speaker: str | None = None,
-                        reading: tuple[str, str | None] | None = None) -> TranslationRecord:
-        """Edit translation: your corrected translation of `text`."""
-        return self._put(text, en, EDITED, speaker, reading)
+                        reading: tuple[str, str | None] | None = None,
+                        original: str | None = None) -> TranslationRecord:
+        """Edit translation: your corrected translation of `text`; `original`: the DeepL
+        translation it was made from (kept if the record already has one)."""
+        return self._put(text, en, EDITED, speaker, reading, original)
 
     def confirm(self, text: str, en: str, speaker: str | None = None,
-                reading: tuple[str, str | None] | None = None) -> TranslationRecord:
+                reading: tuple[str, str | None] | None = None,
+                original: str | None = None) -> TranslationRecord:
         """✓ Good translation / Save Undo: DeepL's translation is right (not shared)."""
-        return self._put(text, en, CONFIRMED, speaker, reading)
+        return self._put(text, en, CONFIRMED, speaker, reading, original)
 
     def remove(self, text: str) -> bool:
         with self._lock:

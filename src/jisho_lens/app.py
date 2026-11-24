@@ -795,7 +795,7 @@ class JishoLens:
         if ask_keep_translation(parent, old.en) == "keep":
             sample = self.ocr_data.get(sample_id) if sample_id else None
             self.tl_records.save_correction(new_text, old.en, old.speaker,
-                                            _reading_of(sample))
+                                            _reading_of(sample), self._original_of(old_text))
             self._on_translations_managed()
 
     def open_translation_manager(self) -> None:
@@ -1241,10 +1241,10 @@ class JishoLens:
         if old_record is not None and old_record.is_fix:
             choice = ask_keep_translation(self.window, old_record.en)
             if choice == "keep":
-                saved = self.tl_records.save_correction(new_text, old_record.en,
-                                                        reading=self._original_reading(True),
-                                                        speaker=
-                                                        self.window._speaker)
+                saved = self.tl_records.save_correction(
+                    new_text, old_record.en, self.window._speaker,
+                    reading=self._original_reading(True),
+                    original=self._original_of(old_text))  # the old text's DeepL
                 self._show_english(saved.en, saved.source)
                 self._update_data_label()
             elif choice == "deepl":
@@ -1281,7 +1281,7 @@ class JishoLens:
         if speaker:
             self.tl_records.set_name(speaker, en_name)
         record = self.tl_records.get(text)
-        deepl = self.translation.cached(text)
+        deepl = self._original_of(text)  # what your correction is measured against
         english = english.strip()
         self._tl_undone = False
         if english == (self.window.english or "").strip() and not undone:
@@ -1303,12 +1303,14 @@ class JishoLens:
             if record is not None and record.is_fix:
                 self.tl_records.remove(text)  # back to DeepL's: no correction
             if undone:  # Save Edit after Undo Fix keeps DeepL's (like Save Undo)
-                self.tl_records.confirm(text, english, speaker, self._original_reading())
+                self.tl_records.confirm(text, english, speaker, self._original_reading(),
+                                        original=english)
                 status, kind = "Undo saved ✓", "confirmed"
             else:
                 status, kind = "Edited · same as DeepL (no fix)", "deepl"
         else:
-            self.tl_records.save_correction(text, english, speaker, self._original_reading())
+            self.tl_records.save_correction(text, english, speaker, self._original_reading(),
+                                            original=deepl)
             status, kind = "Translation corrected", "edited"
         self._show_english(english, kind)
         self.window.status_label.setText(status)
@@ -1320,7 +1322,9 @@ class JishoLens:
         if not text.strip() or not english:
             return
         undone = self._tl_undone
-        self.tl_records.confirm(text, english, self.window._speaker, self._original_reading())
+        self.tl_records.confirm(text, english, self.window._speaker, self._original_reading(),
+                                original=english if undone or self._tl_kind == "deepl"
+                                else None)
         self._tl_undone = False
         self._show_english(english, "confirmed")
         self.window.status_label.setText("Undo saved ✓" if undone else
@@ -1332,7 +1336,11 @@ class JishoLens:
         if self._tl_kind != "edited" or self.window.english is None:
             return
         self._tl_undone = True
-        self._deepl_for_shown()
+        record = self.tl_records.get(self.window.text())
+        if record is not None and record.deepl:  # the original it was corrected from
+            self._show_english(record.deepl, "deepl")
+        else:
+            self._deepl_for_shown()
         self._update_translate_button()
 
     def _redo_translation(self) -> None:
@@ -1363,6 +1371,14 @@ class JishoLens:
                 or (self._ocr_speaker or None) != (self.window._speaker or None):
             return ocr_text, self._ocr_speaker
         return None
+
+    def _original_of(self, text: str) -> str | None:
+        """The DeepL translation a correction of `text` is measured against: the one its
+        record stored, else DeepL's cached translation of the text."""
+        record = self.tl_records.get(text) if text and text.strip() else None
+        if record is not None and record.deepl:
+            return record.deepl
+        return self.translation.cached(text) if text and text.strip() else None
 
     def _update_translate_button(self) -> None:
         if self._window is None:

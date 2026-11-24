@@ -339,6 +339,11 @@ def test_undo_fix_asks_deepl_when_not_cached(tmp_path):
         corrected(h)
         h.lens.translation.cache.clear()
         deepl.error = OSError("offline")
+        h.w.tl_undo_btn.click()  # the stored original: shown even offline, uncached
+        assert h.w.english == DEEPL
+        h.w.tl_redo_btn.click()
+        rec = h.lens.tl_records._load()[h.lens.tl_records.get(OCR[0]).key]
+        rec.deepl = ""  # a record saved before originals were stored
         h.w.tl_undo_btn.click()
         settle(h)
         assert h.w.english is None and "No connection" in h.w._english_note

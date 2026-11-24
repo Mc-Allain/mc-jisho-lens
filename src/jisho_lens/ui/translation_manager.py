@@ -130,7 +130,8 @@ class EditTranslationsDialog(QDialog):
         layout.addWidget(self.info)
         layout.addWidget(QLabel("Japanese:"))
         layout.addWidget(self.japanese)
-        layout.addWidget(QLabel("DeepL's translation:"))
+        self.deepl_caption = QLabel("DeepL's translation:")
+        layout.addWidget(self.deepl_caption)
         layout.addWidget(self.deepl)
         name_row = QHBoxLayout()
         self.name_caption = QLabel("Name (English):")
@@ -169,8 +170,10 @@ class EditTranslationsDialog(QDialog):
     def _show(self) -> None:
         r = self.records[self.index]
         self.japanese.setText(f"<div style='font-size:18px'>{japanese_html(r)}</div>")
-        deepl = self._deepl_of(r.ja)
+        deepl = (r.deepl or self._deepl_of(r.ja))
         self.deepl.setText(deepl or "(not cached: Translate in the text window asks DeepL)")
+        self.deepl_caption.setText("Original translation (DeepL, before your correction):"
+                                   if r.deepl else "DeepL's translation:")
         kept = self.changes.get(r.key)
         for w in (self.editor, self.name_box):
             w.blockSignals(True)
@@ -191,7 +194,7 @@ class EditTranslationsDialog(QDialog):
         self.prev_btn.setEnabled(self.index > 0)
         self.next_btn.setEnabled(self.index < n - 1)
         english, _name = self._current()
-        deepl = self._deepl_of(r.ja)
+        deepl = (r.deepl or self._deepl_of(r.ja))
         status = STATUS[r.is_fix] + (" · changed (not saved yet)" if r.key in self.changes
                                      else "")
         self.info.setText(f"<b>{html.escape(_source(r))}</b> · {status} · "
@@ -386,7 +389,7 @@ class TranslationManagerWindow(QDialog):
         ja.setData(_HTML, japanese_html(r, self.store.name))
         self.table.setItem(i, COL_JAPANESE, ja)
         en = item()
-        en.setData(_HTML, translation_html(r, self._deepl_of(r.ja)))
+        en.setData(_HTML, translation_html(r, (r.deepl or self._deepl_of(r.ja))))
         self.table.setItem(i, COL_TRANSLATION, en)
         self.table.setItem(i, COL_STATUS, item(STATUS[r.is_fix]))
         used = self._usage.get(r.key, [])
@@ -502,7 +505,7 @@ class TranslationManagerWindow(QDialog):
                 continue  # only the name
             if r.source_pack_id:
                 packs.add(r.source_pack)
-            deepl = self._deepl_of(r.ja)
+            deepl = (r.deepl or self._deepl_of(r.ja))
             if not english or (deepl and english == deepl.strip()):
                 self.store.remove(r.ja)  # back to DeepL's: no correction
                 removed += 1
