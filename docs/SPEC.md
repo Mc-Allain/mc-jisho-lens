@@ -152,7 +152,7 @@ With no UniDic installed there is no word splitting: the window shows plain OCR 
 ### 3.3 Translation — DeepL (default)
 - **Auto translate** (on by default): each capture is sent to the DeepL API (Free or Pro, detected from the key) as soon as it is read.
   - On: the window shows the English, and the captured Japanese text is hidden by default; the setting **Show the captured text with the translation** (off by default) shows both.
-  - Off: the captured text is always shown; the Translate button sends it on demand.
+  - Off: the captured text is always shown and no translation appears until you press Translate (your corrected translation, else DeepL's cached one, else DeepL).
   - When there is no translation (no key, no network, quota used up, error) the captured text is shown, with the reason.
 - Without a key, the app still works; the Translate button shows "Add a DeepL key in Settings".
 - First launch asks for the key (skippable).
@@ -161,7 +161,7 @@ With no UniDic installed there is no word splitting: the window shows plain OCR 
 - **Translation data** (local only; works like OCR data, see §3.1 and PLAN Phase 5):
   - **Translation records** (corrected translations, and DeepL translations marked ✓), stored separately from OCR data and History and linked only by the Japanese text: one per Japanese text (ignoring spaces and line breaks) with the Japanese, speaker name, the corrected translation and name translation, category, source pack, contributor ID. DeepL's translations stay in the DeepL cache, not in records.
   - **Edit translation** corrects the English and the speaker's name in English (Save Edit / Cancel). A translation equal to DeepL's is not a correction. **✓ Good translation** marks DeepL's as right (kept locally, not shared).
-  - The same text again always shows the corrected translation instead of asking DeepL (also without a key or network), marked "Corrected translation".
+  - Whenever a translation is shown for a text with a corrected translation, the correction is used instead of asking DeepL (also without a key or network), marked "Corrected translation".
   - **Undo Fix** shows DeepL's translation without saving, **Redo Fix** shows the correction again, **Save Undo** keeps DeepL's and removes the correction (Save Edit after Undo Fix does the same).
   - **Remembered term fixes**: a term fixed in a translation (e.g. キボ → Kibo) can be remembered and sent to DeepL as a glossary for other texts; kept only while a corrected translation still has it.
   - History shows each capture's translation, a filter **Corrected translation**, and keeps all captures of a text in step; favorites protect their corrected translation from deletion.

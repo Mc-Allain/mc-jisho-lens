@@ -177,6 +177,12 @@ class JishoLens:
         self.translation = TranslationService(default_store(), DeepLCache(max_mb=tr.cache_mb),
                                               tr.target)
         self.translation.finished.connect(self._on_translated)
+        # your corrected translations and ✓ ones (separate from OCR data)
+        from jisho_lens.core.translation import TranslationStore
+
+        self.tl_records = TranslationStore(contributor=self.ocr_data.contributor)
+        self._tl_kind: str | None = None  # what is shown: "deepl" | "edited" | "confirmed"
+        self._tl_undone = False  # Undo Fix on the translation (DeepL's shown, not saved)
         self._translation_job: int | None = None  # the request for the text on screen
         self._translation_failed = False
         QTimer.singleShot(1500, self._ask_for_key_once)
@@ -220,6 +226,10 @@ class JishoLens:
             w.redo_corrections_requested.connect(self._redo_corrections)
             w.favorite_toggled.connect(self._on_favorite)
             w.translate_requested.connect(self._translate_clicked)
+            w.translation_edited.connect(self._on_translation_edited)
+            w.translation_confirm_requested.connect(self._on_translation_confirm)
+            w.translation_undo_requested.connect(self._undo_translation)
+            w.translation_redo_requested.connect(self._redo_translation)
             w.geometry_changed.connect(self._save_geometry)
             self._window = w
             self._update_data_label()
@@ -772,7 +782,12 @@ class JishoLens:
             return
         if not self.settings.data.collecting:
             details += "\n\nCollection is off (Settings → OCR data)."
-        self._window.set_data_label(f"OCR data: {label}", plain_tooltip(details))
+        fixes, good = self.tl_records.counts()
+        tl = "own data" if fixes or good else "none"
+        details += (f"\n\nTranslations: {fixes} corrected, {good} marked ✓ (own data)"
+                    if fixes or good else "\n\nTranslations: none corrected yet")
+        self._window.set_data_label(f"OCR data: {label} · Translations: {tl}",
+                                    plain_tooltip(details))
 
     def open_capture(self, capture_id: int) -> None:
         capture = self.history.get(capture_id)
@@ -931,10 +946,9 @@ class JishoLens:
         self._undone = False
         self.window.set_corrections(max(1, len(applied)))
         self._update_confirm()
-        if english:
-            self._show_english(english)
-        else:
-            self._translate_shown(auto=False)
+        self._translate_shown(auto=False)  # your translation / the cache (auto on)
+        if self.window.english is None and english and self.settings.translation.auto:
+            self._show_english(english, "deepl")
 
     def _check_word_splitting(self) -> bool:
         """Fall back to plain text when the selected UniDic isn't installed. True if changed."""
@@ -1026,7 +1040,7 @@ class JishoLens:
         if new.translation.cache_mb != old.translation.cache_mb:
             self.translation.cache.set_limit(new.translation.cache_mb)
         if self._window is not None and self._window.english:  # auto / show Japanese
-            self._show_english(self._window.english)
+            self._show_english(self._window.english, self._tl_kind or "deepl")
         self._update_translate_button()
         self.settings.save()
         self._update_tray_tooltip()
@@ -1038,19 +1052,32 @@ class JishoLens:
 
     # ---------- translation ----------
     def _translate_shown(self, auto: bool) -> None:
-        """The translation of the text on screen: the DeepL cache at once; otherwise DeepL
-        when `auto` (a new capture) and auto translate is on; else on demand (Translate)."""
+        """The translation of the text on screen, with auto translate on: your corrected
+        (or ✓) translation first, then the DeepL cache, then DeepL when `auto` (a new
+        capture). With auto translate off nothing is shown until you press Translate."""
         self._translation_job, self._translation_failed = None, False
+        self._tl_undone, self._tl_kind = False, None
         text = self.window.text()
-        if not text.strip():
+        if not text.strip() or not self.settings.translation.auto:
             self._update_translate_button()
             return
-        hit = self.translation.cached(text)
-        if hit is not None:
-            self._show_english(hit)
-        elif auto and self.settings.translation.auto and self.translation.has_key():
+        if not self._show_known() and auto and self.translation.has_key():
             self._request_translation()
         self._update_translate_button()
+
+    def _show_known(self) -> bool:
+        """Show a translation we already have for the text on screen, without DeepL: your
+        corrected (or ✓) one, else DeepL's cached one. True when one is shown."""
+        text = self.window.text()
+        record = self.tl_records.get(text) if text.strip() else None
+        if record is not None:
+            self._show_english(record.en, record.source)
+            return True
+        hit = self.translation.cached(text) if text.strip() else None
+        if hit is not None:
+            self._show_english(hit, "deepl")
+            return True
+        return False
 
     def _request_translation(self) -> None:
         text = self.window.text()
@@ -1070,15 +1097,23 @@ class JishoLens:
             return  # the text changed meanwhile
         self._translation_job = None
         if outcome.english is not None:
-            self._show_english(outcome.english)
+            self._show_english(outcome.english, "deepl")
         else:
             self._translation_failed = True
             self.window.set_translation(None, outcome.error.reason)
         self._update_translate_button()
 
-    def _show_english(self, english: str) -> None:
+    def _show_english(self, english: str, kind: str = "deepl") -> None:
         tr = self.settings.translation
-        self.window.set_translation(english, hide_japanese=tr.auto and not tr.show_japanese)
+        self._tl_kind = kind
+        mark = {"edited": "Corrected translation", "confirmed": "✓ Good translation"}.get(
+            kind, "")
+        if self._tl_undone:
+            mark = "DeepL's translation · Redo Fix shows yours, Save Undo keeps this"
+        self.window.set_translation(english, hide_japanese=tr.auto and not tr.show_japanese,
+                                    en_speaker=self.tl_records.name(self.window._speaker),
+                                    mark=mark)
+        self._update_translate_button()
 
     def _has_translation(self) -> bool:
         """A translation is shown or on its way for the text on screen."""
@@ -1087,17 +1122,45 @@ class JishoLens:
 
     def _after_japanese_change(self, before: list[str], had_translation: bool,
                                old_english: str | None) -> None:
-        """The Japanese was edited: the same text keeps its translation; a changed text
-        asks whether DeepL should translate it (No: no translation is shown)."""
+        """The Japanese was edited (the OCR data record is updated in place). Then:
+        the same text keeps its translation; a new text with a corrected translation shows
+        it; otherwise, with a corrected translation of the old text: keep it for the new
+        text, or ask DeepL; otherwise: ask whether DeepL should translate it (No: no
+        translation). Nothing is saved for the new text unless you choose it, and the old
+        text keeps its corrected translation."""
         from jisho_lens.core.translation import text_key
 
-        self._translation_job, self._translation_failed = None, False
-        if text_key("\n".join(before)) == text_key(self.window.text()):
-            if old_english:
-                self._show_english(old_english)  # only the name or spacing changed
+        old_text, new_text = "\n".join(before), self.window.text()
+        old_record = self.tl_records.get(old_text) if text_key(old_text) else None
+        if text_key(old_text) == text_key(new_text):
+            # only the name or spacing changed: the translation shown stays
+            self._translation_job, self._tl_undone, self._tl_kind = None, False, None
+            if had_translation and not self._show_known() and old_english:
+                self._show_english(old_english, "deepl")
             self._update_translate_button()
             return
-        if had_translation and self.window.text().strip():
+        self._translation_job, self._translation_failed = None, False
+        self._tl_undone, self._tl_kind = False, None
+        if not new_text.strip():
+            self._update_translate_button()
+            return
+        if not had_translation and not self.settings.translation.auto:
+            self._update_translate_button()  # nothing was shown: nothing to ask
+            return
+        record = self.tl_records.get(new_text)
+        if record is not None:  # this text already has its own: no question
+            self._show_english(record.en, record.source)
+            return
+        if old_record is not None and old_record.is_fix:
+            choice = ask_keep_translation(self.window, old_record.en)
+            if choice == "keep":
+                saved = self.tl_records.save_correction(new_text, old_record.en,
+                                                        self.window._speaker)
+                self._show_english(saved.en, saved.source)
+                self._update_data_label()
+            elif choice == "deepl":
+                self._deepl_for_shown()
+        elif had_translation:
             from PySide6.QtWidgets import QMessageBox
 
             if QMessageBox.question(
@@ -1105,26 +1168,117 @@ class JishoLens:
                     "The Japanese changed. Ask DeepL to translate the corrected Japanese?",
                     defaultButton=QMessageBox.StandardButton.Yes) \
                     == QMessageBox.StandardButton.Yes:
-                if self.translation.has_key() or self.translation.cached(self.window.text()):
-                    hit = self.translation.cached(self.window.text())
-                    if hit is not None:
-                        self._show_english(hit)
-                    else:
-                        self._request_translation()
+                self._deepl_for_shown()
+        self._update_translate_button()
+
+    def _deepl_for_shown(self) -> None:
+        """DeepL's translation of the text on screen: the cache, or ask DeepL."""
+        from jisho_lens.core.translation import REASONS
+
+        hit = self.translation.cached(self.window.text())
+        if hit is not None:
+            self._show_english(hit, "deepl")
+        elif self.translation.has_key():
+            self._request_translation()
+        else:
+            self.window.set_translation(None, REASONS["no_key"])
+
+    # ---- your translations: Edit translation, ✓, Undo Fix / Redo Fix / Save Undo
+    def _on_translation_edited(self, english: str, en_name: str | None) -> None:
+        text, speaker = self.window.text(), self.window._speaker
+        if not text.strip():
+            return
+        undone = self._tl_undone
+        if speaker:
+            self.tl_records.set_name(speaker, en_name)
+        record = self.tl_records.get(text)
+        deepl = self.translation.cached(text)
+        english = english.strip()
+        self._tl_undone = False
+        if english == (self.window.english or "").strip() and not undone:
+            status = "Name saved"  # only the English name changed
+            kind = self._tl_kind or "deepl"
+        elif not english:  # emptied: your correction goes, DeepL's (if any) is shown
+            if record is not None:
+                self.tl_records.remove(text)
+            status, kind = "Translation correction removed", "deepl"
+            if deepl is None:
+                self.window.set_translation(None, "No translation: Translate asks DeepL")
+                self._tl_kind = None
+                self.window.status_label.setText(status)
+                self._update_translate_button()
+                self._update_data_label()
+                return
+            english = deepl
+        elif deepl is not None and english == deepl.strip():
+            if record is not None and record.is_fix:
+                self.tl_records.remove(text)  # back to DeepL's: no correction
+            if undone:  # Save Edit after Undo Fix keeps DeepL's (like Save Undo)
+                self.tl_records.confirm(text, english, speaker)
+                status, kind = "Undo saved ✓", "confirmed"
+            else:
+                status, kind = "Edited · same as DeepL (no fix)", "deepl"
+        else:
+            self.tl_records.save_correction(text, english, speaker)
+            status, kind = "Translation corrected", "edited"
+        self._show_english(english, kind)
+        self.window.status_label.setText(status)
+        self._update_data_label()
+
+    def _on_translation_confirm(self) -> None:
+        """✓ Good translation (DeepL's is right) / Save Undo (keep DeepL's, drop yours)."""
+        text, english = self.window.text(), self.window.english
+        if not text.strip() or not english:
+            return
+        undone = self._tl_undone
+        self.tl_records.confirm(text, english, self.window._speaker)
+        self._tl_undone = False
+        self._show_english(english, "confirmed")
+        self.window.status_label.setText("Undo saved ✓" if undone else
+                                         "Saved as a good translation ✓")
+        self._update_data_label()
+
+    def _undo_translation(self) -> None:
+        """Undo Fix: DeepL's translation instead of your correction (nothing saved)."""
+        if self._tl_kind != "edited" or self.window.english is None:
+            return
+        self._tl_undone = True
+        self._deepl_for_shown()
+        self._update_translate_button()
+
+    def _redo_translation(self) -> None:
+        if not self._tl_undone:
+            return
+        self._tl_undone = False
+        self._translation_job = None
+        record = self.tl_records.get(self.window.text())
+        if record is not None:
+            self._show_english(record.en, record.source)
         self._update_translate_button()
 
     def _update_translate_button(self) -> None:
         if self._window is None:
             return
         w = self.window
-        if not w.text().strip() or w.english is not None or self._translation_job is not None:
+        busy = self._translation_job is not None
+        if not w.text().strip() or w.english is not None or busy:
             w.set_translate_button(None)
         elif not self.translation.has_key():
             w.set_translate_button("add_key")
         else:
             w.set_translate_button("again" if self._translation_failed else "translate")
+        record = self.tl_records.get(w.text()) if w.text().strip() else None
+        saved = (record is not None and w.english is not None and not self._tl_undone
+                 and record.en.strip() == w.english.strip())
+        w.set_translation_controls(w.english is not None, corrected=self._tl_kind == "edited",
+                                   saved=saved, undone=self._tl_undone)
 
     def _translate_clicked(self) -> None:
+        """Translate: your corrected translation, else DeepL's cached one (both at once, no
+        quota), else ask DeepL."""
+        self._translation_failed = False
+        if self._show_known():
+            return
         if not self.translation.has_key():
             if not self.open_key_dialog():
                 return
@@ -1164,6 +1318,25 @@ class JishoLens:
         self.tray.hide()
         self.server.close()
         self.app.quit()
+
+
+def ask_keep_translation(parent, english: str) -> str | None:
+    """The Japanese changed and its old text had a corrected translation: "keep" it for
+    the new text, ask "deepl", or None (closed: no translation shown)."""
+    from PySide6.QtWidgets import QMessageBox
+
+    box = QMessageBox(parent)
+    box.setWindowTitle("Translation")
+    box.setText("The Japanese changed. Keep your corrected translation for the new text, or "
+                "ask DeepL to translate it?")
+    box.setInformativeText(english[:300])
+    keep = box.addButton("Keep this corrected translation", QMessageBox.ButtonRole.AcceptRole)
+    deepl = box.addButton("Ask DeepL", QMessageBox.ButtonRole.ActionRole)
+    box.addButton(QMessageBox.StandardButton.Cancel)
+    box.setDefaultButton(keep)
+    box.exec()
+    clicked = box.clickedButton()
+    return "keep" if clicked is keep else "deepl" if clicked is deepl else None
 
 
 def main() -> int:

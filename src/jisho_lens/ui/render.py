@@ -29,6 +29,8 @@ body.no-romaji .ro { display: none; }
   white-space: pre-wrap; }
 .en-note { color: #8a8f99; font-family: "Segoe UI", sans-serif; font-size: 13px;
   border-top: 1px solid #3a3f4a; padding-top: 6px; margin-top: 2px; }
+.en-mark { color: #e07bb0; font-family: "Segoe UI", sans-serif; font-size: 12px;
+  margin-top: 2px; }
 body.hide-jp .ln { display: none; }
 body.hide-jp .en { border-top: none; padding-top: 0; font-size: 0.9em; }
 .error { color: #ff8a80; font-size: 15px; }
@@ -224,10 +226,12 @@ def _romaji_line(tokens: list[Token]) -> str:
     return html.escape("".join(parts).strip())
 
 
-def english_html(english: str | None, note: str = "") -> str:
-    """The translation below the text, or a note (Translating…, why there is none)."""
+def english_html(english: str | None, note: str = "", mark: str = "") -> str:
+    """The translation below the text (with a mark like "Corrected translation"), or a
+    note (Translating…, why there is none)."""
     if english:
-        return f"<div class='en' lang='en'>{html.escape(english)}</div>"
+        top = f"<div class='en-mark'>{html.escape(mark)}</div>" if mark else ""
+        return f"<div class='en' lang='en'>{top}{html.escape(english)}</div>"
     if note:
         return f"<div class='en-note'>{html.escape(note)}</div>"
     return ""
@@ -235,7 +239,7 @@ def english_html(english: str | None, note: str = "") -> str:
 
 def page_for_tokens(lines: list[list[Token]], font_size: int, furigana: bool, romaji: bool,
                     dictionary: PageDictionary | None = None, english: str | None = None,
-                    note: str = "", hide_japanese: bool = False) -> str:
+                    note: str = "", hide_japanese: bool = False, mark: str = "") -> str:
     flat: list[dict] = []
     body = []
     words = dictionary.words if dictionary is not None else []
@@ -253,16 +257,18 @@ def page_for_tokens(lines: list[list[Token]], font_size: int, furigana: bool, ro
     kanji = dictionary.kanji if dictionary is not None else {}
     # "ok": a word dictionary is installed, so "not in the dictionary" is meaningful
     state = "ok" if dictionary is not None and dictionary.has_words else "off"
-    return _page("".join(body) + english_html(english, note), font_size, flat, kanji, state,
+    return _page("".join(body) + english_html(english, note, mark), font_size, flat, kanji,
+                 state,
                  furigana, romaji, hide_japanese and bool(english))
 
 
 def page_for_plain(lines: list[str], font_size: int, english: str | None = None,
-                   note: str = "", hide_japanese: bool = False) -> str:
+                   note: str = "", hide_japanese: bool = False, mark: str = "") -> str:
     """Plain OCR text (word splitting turned off)."""
     body = "".join(f"<div class='ln'><div class='jp'>{html.escape(line)}</div></div>"
                    for line in lines)
-    return _page(body + english_html(english, note), font_size, [], {}, "off", True, False,
+    return _page(body + english_html(english, note, mark), font_size, [], {}, "off", True,
+                 False,
                  hide_japanese and bool(english))
 
 

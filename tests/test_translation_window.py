@@ -328,11 +328,13 @@ def test_settings_auto_off_disables_show_japanese_and_cache_clear(tmp_path, deep
         assert h.lens.translation.cached("\n".join(OCR)) is None
 
 
-def test_hidden_translate_button_leaves_no_double_divider(tmp_path, deepl):
+def test_empty_translation_group_leaves_no_double_divider(tmp_path, deepl):
     with make(tmp_path, deepl) as h:
-        h.capture("c1", SPK, OCR)
-        settle(h)
-        assert h.w.translate_btn.isHidden()
+        h.pump()  # no text yet: every translation button is hidden
+        group = h.w.translate_btn.parentWidget()
         shown = [g.widget() for _d, g in h.w.actions_flow._shown()]
-        assert h.w.translate_btn.parentWidget() not in shown
-        assert len(shown) == 3  # Re-capture | Edit, Copy | ✓, Favorite, History
+        assert group not in shown and len(shown) == 3
+        h.capture("c1", SPK, OCR)
+        settle(h)  # translated: Translate hidden, Edit translation and ✓ shown
+        assert h.w.translate_btn.isHidden() and not h.w.edit_tl_btn.isHidden()
+        assert group in [g.widget() for _d, g in h.w.actions_flow._shown()]

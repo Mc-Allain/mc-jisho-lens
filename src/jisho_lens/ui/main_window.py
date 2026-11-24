@@ -288,6 +288,10 @@ class MainWindow(QWidget):
     geometry_changed = Signal(list)
     display_changed = Signal(bool, bool)  # furigana, romaji
     translate_requested = Signal()  # Translate / Add DeepL key / Translate again
+    translation_edited = Signal(str, object)  # English, the speaker's English name (None)
+    translation_confirm_requested = Signal()  # ✓ Good translation / Save Undo
+    translation_undo_requested = Signal()  # show DeepL's translation instead of your fix
+    translation_redo_requested = Signal()  # show your fix again
 
     def __init__(self, font_size: int = 22, furigana: bool = True, romaji: bool = False) -> None:
         super().__init__(
@@ -310,6 +314,10 @@ class MainWindow(QWidget):
         self._english: str | None = None
         self._english_note = ""
         self._hide_japanese = False
+        self._en_speaker: str | None = None  # the speaker's English name
+        self._english_mark = ""  # "Corrected translation" above the translation
+        self._edit_target = "ja"  # what the edit page edits: "ja" (text) or "en" (translation)
+        self._tl_undone = False  # Undo Fix on the translation: Save Edit saves what's shown
 
         self.speaker_label = QLabel()
         self.speaker_label.setStyleSheet("color: #a9cfff; font-weight: bold; font-size: 15px;")
@@ -360,7 +368,8 @@ class MainWindow(QWidget):
         edit_layout = QVBoxLayout(self.edit_page)
         edit_layout.setContentsMargins(0, 0, 0, 0)
         speaker_row = QHBoxLayout()
-        speaker_row.addWidget(QLabel("Speaker"))
+        self.speaker_caption = QLabel("Speaker")
+        speaker_row.addWidget(self.speaker_caption)
         speaker_row.addWidget(self.speaker_edit, 1)
         edit_layout.addLayout(speaker_row)
         edit_layout.addWidget(self.editor, 1)
@@ -418,9 +427,38 @@ class MainWindow(QWidget):
         self.translate_btn = QPushButton("Translate")
         self.translate_btn.setToolTip("Translate this text to English (DeepL)")
         self.translate_btn.clicked.connect(lambda _checked=False: self.translate_requested.emit())
+        self.edit_tl_btn = QPushButton("Edit translation")
+        self.edit_tl_btn.setToolTip("Correct the translation (and the speaker's English name); "
+                                    "your correction is shown for this text from now on")
+        self.edit_tl_btn.clicked.connect(lambda _checked=False: self._toggle_edit("en"))
+        self.tl_undo_btn = QPushButton("Undo Fix")
+        self.tl_undo_btn.setToolTip("Show DeepL's translation instead of your corrected one "
+                                    "(nothing is saved; Redo Fix brings yours back)")
+        self.tl_undo_btn.clicked.connect(
+            lambda _checked=False: self.translation_undo_requested.emit())
+        self.tl_redo_btn = QPushButton("Redo Fix")
+        self.tl_redo_btn.setToolTip("Show your corrected translation again")
+        self.tl_redo_btn.clicked.connect(
+            lambda _checked=False: self.translation_redo_requested.emit())
+        self.tl_confirm_btn = QPushButton("✓ Good translation")
+        self.tl_confirm_btn.clicked.connect(
+            lambda _checked=False: self.translation_confirm_requested.emit())
+        self.tl_cancel_btn = QPushButton("Cancel")  # shown while editing the translation
+        self.tl_cancel_btn.setToolTip("Stop editing the translation without saving (Esc)")
+        self.tl_cancel_btn.clicked.connect(
+            lambda _checked=False: self._leave_edit_mode(save=False))
+        for b in (self.edit_tl_btn, self.tl_undo_btn, self.tl_redo_btn, self.tl_confirm_btn,
+                  self.tl_cancel_btn):
+            b.setVisible(False)
+        # which translation buttons the app wants; while editing, only what that edit needs
+        # is shown (the others are hidden, not just disabled)
+        self._tl_want = {self.translate_btn: False, self.edit_tl_btn: False,
+                         self.tl_undo_btn: False, self.tl_redo_btn: False,
+                         self.tl_confirm_btn: False}
         self.actions_flow = GroupFlow([
             (self.recapture_btn,), (self.edit_btn, self.cancel_edit_btn, self.copy_btn),
-            (self.translate_btn,),
+            (self.translate_btn, self.edit_tl_btn, self.tl_cancel_btn, self.tl_undo_btn,
+             self.tl_redo_btn, self.tl_confirm_btn),
             (self.confirm_btn, self.favorite_btn, self.history_btn)])
         self.actions_bar.setLayout(self.actions_flow)
         # groups: reading again (engine, image filter, Retry) | settings
@@ -445,19 +483,22 @@ class MainWindow(QWidget):
         layout.addLayout(self.bottom)
         roles = {
             "capture": (self.recapture_btn, self.retry_btn), "edit": (self.edit_btn,),
-            "cancel": (self.cancel_edit_btn,),
+            "cancel": (self.cancel_edit_btn, self.tl_cancel_btn),
             "copy": (self.copy_btn,), "confirm": (self.confirm_btn,),
             "favorite": (self.favorite_btn,), "history": (self.history_btn,),
             "undo": (self.undo_btn, self.redo_btn),
             "display": (self.furigana_btn, self.romaji_btn),
             "settings": (self.settings_btn,),
-            "translate": (self.translate_btn,),
+            "translate": (self.translate_btn, self.edit_tl_btn, self.tl_confirm_btn),
         }
+        roles["undo"] += (self.tl_undo_btn, self.tl_redo_btn)
         # every text a button can show (its width must fit the widest one, in bold)
         texts = {self.edit_btn: ("Edit", "Save Edit"),
                  self.favorite_btn: ("☆ Favorite", "★ Favorite"),
                  self.confirm_btn: ("✓ Correct", "✓ Saved", "Save Undo"),
-                 self.translate_btn: tuple(TRANSLATE_TEXTS.values())}
+                 self.translate_btn: tuple(TRANSLATE_TEXTS.values()),
+                 self.edit_tl_btn: ("Edit translation", "Save Edit"),
+                 self.tl_confirm_btn: ("✓ Good translation", "✓ Saved", "Save Undo")}
         for role, buttons in roles.items():
             for b in buttons:
                 b.setProperty("role", role)
@@ -516,6 +557,7 @@ class MainWindow(QWidget):
         self._lines, self._tokens, self._speaker = list(lines), tokens, speaker
         self._dictionary = dictionary
         self._english, self._english_note = None, ""  # a new text: its translation follows
+        self._en_speaker = None
         has_words = bool(tokens)
         for b in (self.furigana_btn, self.romaji_btn):
             b.setEnabled(has_words)
@@ -533,12 +575,63 @@ class MainWindow(QWidget):
 
     # ---------- translation ----------
     def set_translation(self, english: str | None, note: str = "",
-                        hide_japanese: bool = False) -> None:
+                        hide_japanese: bool = False, en_speaker: str | None = None,
+                        mark: str = "") -> None:
         """Show `english` below the text, or instead of it with `hide_japanese` (auto
-        translate). Without a translation the text is always shown, with `note` (why)."""
+        translate). Without a translation the text is always shown, with `note` (why).
+        `en_speaker`: the speaker's English name (shown with the translation)."""
         self._english, self._english_note = english, note
         self._hide_japanese = bool(english) and hide_japanese
+        self._en_speaker = en_speaker
+        self._english_mark = mark if english else ""
+        self._show_speaker()
         self._render()
+
+    def _show_speaker(self) -> None:
+        ja, en = self._speaker or "", self._en_speaker or ""
+        if en and self._english:
+            self.speaker_label.setText(en if self.japanese_hidden else f"{ja} · {en}")
+        else:
+            self.speaker_label.setText(ja)
+
+    def set_translation_controls(self, shown: bool, corrected: bool = False,
+                                 saved: bool = False, undone: bool = False) -> None:
+        """The translation's buttons: Edit translation while one is shown; Undo Fix for a
+        corrected one, Redo Fix after it; ✓ Good translation / ✓ Saved / Save Undo."""
+        self._tl_undone = undone
+        self._tl_want[self.edit_tl_btn] = shown
+        self._tl_want[self.tl_undo_btn] = shown and corrected and not undone
+        self._tl_want[self.tl_redo_btn] = undone
+        self._tl_want[self.tl_confirm_btn] = shown
+        self.tl_confirm_btn.setEnabled(shown and not saved)
+        if undone:
+            text, tip = ("Save Undo", "Keep DeepL's translation as right (your corrected "
+                         "translation of this text is removed)")
+        elif saved:
+            text, tip = "✓ Saved", "This translation is saved as the right one for this text"
+        else:
+            text, tip = ("✓ Good translation", "DeepL translated this right: keep it as the "
+                         "translation of this text (kept on this computer, not shared)")
+        self.tl_confirm_btn.setText(text)
+        self.tl_confirm_btn.setToolTip(tip)
+        self._apply_edit_visibility()
+
+    def _apply_edit_visibility(self) -> None:
+        """Editing the Japanese: its Save Edit and Cancel, no translation buttons. Editing
+        the translation: its Save Edit and Cancel only (no Edit, no other translation
+        buttons). Not editing: the buttons the app wants."""
+        editing = self.stack.currentWidget() is self.edit_page
+        target = self._edit_target if editing else None
+        for button, want in self._tl_want.items():
+            if target == "ja":
+                button.setVisible(False)
+            elif target == "en":
+                button.setVisible(button is self.edit_tl_btn)
+            else:
+                button.setVisible(want)
+        self.tl_cancel_btn.setVisible(target == "en")
+        self.cancel_edit_btn.setVisible(target == "ja")
+        self.edit_btn.setVisible(target != "en")
 
     @property
     def english(self) -> str | None:
@@ -550,7 +643,8 @@ class MainWindow(QWidget):
 
     def set_translate_button(self, mode: str | None) -> None:
         """None hides it; "translate", "add_key" or "again"."""
-        self.translate_btn.setVisible(mode is not None)
+        self._tl_want[self.translate_btn] = mode is not None
+        self._apply_edit_visibility()
         if mode is not None:
             self.translate_btn.setText(TRANSLATE_TEXTS[mode])
             self.translate_btn.setToolTip({
@@ -568,12 +662,13 @@ class MainWindow(QWidget):
                                     "preset, or Edit.", self._font_size)
         elif not self._tokens:
             html = page_for_plain(self._lines, self._font_size, self._english,
-                                  self._english_note, self.japanese_hidden)
+                                  self._english_note, self.japanese_hidden,
+                                  self._english_mark)
         else:
             html = page_for_tokens(self._tokens, self._font_size,
                                    self.furigana_btn.isChecked(), self.romaji_btn.isChecked(),
                                    self._dictionary, self._english, self._english_note,
-                                   self.japanese_hidden)
+                                   self.japanese_hidden, self._english_mark)
         self.view.setHtml(html)
 
     def _display_toggled(self) -> None:
@@ -643,19 +738,34 @@ class MainWindow(QWidget):
             return True
         return super().eventFilter(obj, event)
 
-    def _toggle_edit(self) -> None:
+    def _toggle_edit(self, target: str = "ja") -> None:
+        """Edit (the Japanese) or Edit translation (the English): the same edit page."""
+        if not isinstance(target, str):  # clicked(bool)
+            target = "ja"
         if self.stack.currentWidget() is self.edit_page:
             self._leave_edit_mode(save=True)
-        else:
+            return
+        self._edit_target = target
+        button = self.edit_btn if target == "ja" else self.edit_tl_btn
+        if target == "ja":
             self.editor.setPlainText(self.text())
             self.speaker_edit.setText(self._speaker or "")
-            self.stack.setCurrentWidget(self.edit_page)
-            self.edit_btn.setText("Save Edit")
-            self.edit_btn.setToolTip("Save the edited text")
-            self._set_active(self.edit_btn, True)
-            self.cancel_edit_btn.setVisible(True)
-            self.activateWindow()
-            self.editor.setFocus()
+            self.speaker_caption.setText("Speaker")
+            self.speaker_edit.setPlaceholderText("No speaker")
+        else:
+            self.editor.setPlainText(self._english or "")
+            self.speaker_edit.setText(self._en_speaker or "")
+            self.speaker_caption.setText("Name (English)")
+            self.speaker_edit.setPlaceholderText(
+                f"{self._speaker} in English" if self._speaker else "No speaker")
+            self.speaker_edit.setEnabled(bool(self._speaker))
+        self.stack.setCurrentWidget(self.edit_page)
+        button.setText("Save Edit")
+        button.setToolTip("Save the edited " + ("text" if target == "ja" else "translation"))
+        self._set_active(button, True)
+        self._apply_edit_visibility()
+        self.activateWindow()
+        self.editor.setFocus()
 
     def _leave_edit_mode(self, save: bool) -> None:
         if self.stack.currentWidget() is not self.edit_page:
@@ -664,7 +774,22 @@ class MainWindow(QWidget):
         self.edit_btn.setText("Edit")
         self.edit_btn.setToolTip("")
         self._set_active(self.edit_btn, False)
-        self.cancel_edit_btn.setVisible(False)
+        self.edit_tl_btn.setText("Edit translation")
+        self.edit_tl_btn.setToolTip("Correct the translation (and the speaker's English "
+                                    "name); your correction is shown for this text from now on")
+        self._set_active(self.edit_tl_btn, False)
+        self.speaker_edit.setEnabled(True)
+        target, self._edit_target = self._edit_target, "ja"
+        self._apply_edit_visibility()
+        if save and target == "en":
+            english = "\n".join(ln.rstrip() for ln in self.editor.toPlainText().strip()
+                                .splitlines())
+            name = " ".join(self.speaker_edit.text().split()) or None
+            # after Undo Fix the translation shown isn't saved yet: Save Edit keeps it
+            if (english != (self._english or "") or name != (self._en_speaker or None)
+                    or self._tl_undone):
+                self.translation_edited.emit(english, name)
+            return
         if save:
             new_lines = [ln.strip() for ln in self.editor.toPlainText().splitlines()
                          if ln.strip()]

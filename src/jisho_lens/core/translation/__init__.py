@@ -13,8 +13,15 @@ from jisho_lens.core.translation.keystore import (
     MemoryKeyStore,
     default_store,
 )
+from jisho_lens.core.translation.records import (
+    CONFIRMED,
+    EDITED,
+    TranslationRecord,
+    TranslationStore,
+)
 from jisho_lens.core.translation.service import TranslationOutcome, TranslationService
 
-__all__ = ["REASONS", "CredentialKeyStore", "DeepLCache", "DeepLProvider", "MemoryKeyStore",
+__all__ = ["CONFIRMED", "EDITED", "REASONS", "CredentialKeyStore", "DeepLCache",
+           "DeepLProvider", "MemoryKeyStore", "TranslationRecord", "TranslationStore",
            "Provider", "TranslationError", "TranslationOutcome", "TranslationService",
            "default_store", "is_free_key", "text_key"]
