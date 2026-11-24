@@ -34,6 +34,8 @@ from jisho_lens.ui.pack_review import (
     _HTML,
     CategoryBox,
     _HtmlDelegate,
+    fit_rows,
+    keep_rows_fitted,
     plain_tooltip,
     sample_html,
 )
@@ -268,6 +270,7 @@ class DataManagerWindow(QDialog):
         self.table.itemChanged.connect(self._item_changed)
         self.table.itemSelectionChanged.connect(self._selection_changed)
         self.table.cellDoubleClicked.connect(self._double_clicked)
+        keep_rows_fitted(self.table, THUMB.height() + 8)
 
         self.edit_btn = QPushButton("Edit answer…")
         self.edit_btn.setToolTip("Change the right text of the ticked rows, one after another "
@@ -329,9 +332,7 @@ class DataManagerWindow(QDialog):
         for i, s in enumerate(self.samples):
             self._fill_row(i, s)
         self.table.blockSignals(False)
-        self.table.resizeRowsToContents()
-        for i in range(len(self.samples)):
-            self.table.setRowHeight(i, max(self.table.rowHeight(i), THUMB.height() + 8))
+        fit_rows(self.table, THUMB.height() + 8)  # at least the picture's height
         self._filter()
         self._thumbs = 0
         QTimer.singleShot(0, self._load_thumbs)

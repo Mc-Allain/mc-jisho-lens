@@ -119,12 +119,12 @@ def _speaker_line(name_html: str) -> str:
 class _HtmlDelegate(QStyledItemDelegate):
     """Draws a cell's HTML (diff highlighting) instead of plain text."""
 
-    def _doc(self, option, index) -> QTextDocument:
+    def _doc(self, option, index, width: int | None = None) -> QTextDocument:
         doc = QTextDocument()
         doc.setDefaultFont(option.font)
         doc.setDefaultStyleSheet("body { color: #e6e6e6; }")
         doc.setHtml(f"<body>{index.data(_HTML) or ''}</body>")
-        doc.setTextWidth(max(80, option.rect.width() - 8))
+        doc.setTextWidth(max(80, (option.rect.width() if width is None else width) - 8))
         return doc
 
     def paint(self, painter, option, index) -> None:
@@ -145,8 +145,35 @@ class _HtmlDelegate(QStyledItemDelegate):
     def sizeHint(self, option, index):  # noqa: N802
         if index.data(_HTML) is None:
             return super().sizeHint(option, index)
-        doc = self._doc(option, index)
+        # measured at the column's real width (the option has no width when the table
+        # asks for row heights, and measuring narrow made short text wrap: rows too tall)
+        view = self.parent()
+        width = view.columnWidth(index.column()) if hasattr(view, "columnWidth") else None
+        doc = self._doc(option, index, width or None)
         return QSize(int(doc.idealWidth()) + 8, int(doc.size().height()) + 8)
+
+
+def fit_rows(table, min_height: int = 0) -> None:
+    """Row heights from their content (at the columns' current widths), at least
+    `min_height` (e.g. a picture)."""
+    table.resizeRowsToContents()
+    if min_height:
+        for i in range(table.rowCount()):
+            if table.rowHeight(i) < min_height:
+                table.setRowHeight(i, min_height)
+
+
+def keep_rows_fitted(table, min_height: int = 0) -> None:
+    """Refit the rows whenever a column changes width (window shown or resized, a column
+    dragged): wrapped text needs a different height at a different width."""
+    from PySide6.QtCore import QTimer
+
+    timer = QTimer(table)
+    timer.setSingleShot(True)
+    timer.setInterval(30)
+    timer.timeout.connect(lambda: fit_rows(table, min_height))
+    table.horizontalHeader().sectionResized.connect(lambda *_: timer.start())
+    table.fit_rows_timer = timer
 
 
 class _ImageView(QDialog):
@@ -312,6 +339,7 @@ class PackReviewDialog(QDialog):
         self.table.cellDoubleClicked.connect(self._double_clicked)
         self._fill()
         self.table.itemChanged.connect(self._item_changed)
+        keep_rows_fitted(self.table, THUMB.height() + 8 if show_images else 0)
 
         self.learn = QCheckBox("Also learn OCR fixes from these (applied to your future captures; "
                                "see Settings → Learned corrections)")
@@ -579,9 +607,8 @@ class PackReviewDialog(QDialog):
             source = QTableWidgetItem(f"{row.pack.name}\n{row.contributor[:8]}")
             source.setForeground(Qt.GlobalColor.gray)
             self.table.setItem(i, COL_FROM, source)
-        self.table.resizeRowsToContents()
-        for i in range(len(self.rows)):
-            self.table.setRowHeight(i, max(self.table.rowHeight(i), THUMB.height() + 8))
+        fit_rows(self.table, THUMB.height() + 8 if not self.table.isColumnHidden(COL_IMAGE)
+                 else 0)
         if any(r.status == DIFFERS for r in self.rows):
             widest = max(self.table.cellWidget(i, COL_CHOICE).sizeHint().width()
                          for i, r in enumerate(self.rows) if r.status == DIFFERS)

@@ -28,7 +28,15 @@ from PySide6.QtWidgets import (
 
 from jisho_lens.core.categories import clean_category
 from jisho_lens.core.translation.records import TranslationRecord, TranslationStore
-from jisho_lens.ui.pack_review import _HTML, CategoryBox, _HtmlDelegate, diff_html, plain_tooltip
+from jisho_lens.ui.pack_review import (
+    _HTML,
+    CategoryBox,
+    _HtmlDelegate,
+    diff_html,
+    fit_rows,
+    keep_rows_fitted,
+    plain_tooltip,
+)
 from jisho_lens.ui.split_editor import ScrollText, flush, split_editor
 
 (COL_TICK, COL_JAPANESE, COL_TRANSLATION, COL_STATUS, COL_HISTORY, COL_SOURCE, COL_CATEGORY,
@@ -269,6 +277,7 @@ class TranslationManagerWindow(QDialog):
         self.table.itemSelectionChanged.connect(self._selection_changed)
         self.table.cellDoubleClicked.connect(
             lambda row, col: self._edit(self.records[row]) if col != COL_TICK else None)
+        keep_rows_fitted(self.table)
 
         self.edit_btn = QPushButton("Edit translation…")
         self.edit_btn.clicked.connect(lambda _checked=False: self._edit())
@@ -319,7 +328,7 @@ class TranslationManagerWindow(QDialog):
         for i, r in enumerate(self.records):
             self._fill_row(i, r)
         self.table.blockSignals(False)
-        self.table.resizeRowsToContents()
+        fit_rows(self.table)
         self._filter()
 
     def _fill_filters(self) -> None:
