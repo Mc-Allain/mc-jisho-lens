@@ -307,7 +307,10 @@ class HistoryWindow(QWidget):
         layout.addLayout(buttons)
         layout.addWidget(self.data_box)
         layout.addWidget(self.tl_box)
-        self.resize(720, 620)
+        self.resize(720, 820)
+        screen = self.screen().availableGeometry() if self.screen() else None
+        if screen is not None and screen.height() < 860:  # a smaller screen: fit it
+            self.resize(720, max(400, screen.height() - 40))
 
     # ---------- history ----------
     def refresh(self) -> None:

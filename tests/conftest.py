@@ -1,6 +1,9 @@
 """Shared test setup: the typed delete confirmation is answered by typing into the real
 dialog and clicking its real buttons (a modal dialog would otherwise wait forever)."""
 
+# Qt WebEngine (the text window) must be loaded before the first QApplication exists;
+# otherwise a test that creates one early makes later text-window tests crash
+import PySide6.QtWebEngineWidgets  # noqa: E402, F401
 import pytest
 
 

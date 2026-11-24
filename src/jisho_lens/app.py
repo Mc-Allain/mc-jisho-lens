@@ -36,6 +36,7 @@ from jisho_lens.core.ocr_data.store import png_bytes, sample_id
 from jisho_lens.core.settings import Settings
 from jisho_lens.ui import winapi
 from jisho_lens.ui.capture_overlay import CaptureOverlay
+from jisho_lens.ui.fit_screen import fit_on_screen, should_fit
 from jisho_lens.ui.icons import app_icon
 from jisho_lens.ui.main_window import MainWindow
 from jisho_lens.ui.pack_review import plain_tooltip
@@ -77,6 +78,9 @@ class _ChildrenOnTop(QObject):
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
         kind = event.type()
+        if kind == QEvent.Type.Show and isinstance(obj, QWidget) and should_fit(obj):
+            # every window opens inside the screen (once Windows has placed its frame)
+            QTimer.singleShot(0, lambda w=obj: _fit_if_alive(w))
         if kind in (QEvent.Type.Show, QEvent.Type.WindowActivate, QEvent.Type.WindowDeactivate) \
                 and isinstance(obj, QWidget) and obj.isWindow() and self._is_child(obj):
             hwnd = int(obj.winId())
@@ -98,6 +102,13 @@ class _ChildrenOnTop(QObject):
         text_window = self.lens._window
         return (text_window is not None and window is not text_window
                 and _descends_from(window, text_window))
+
+
+def _fit_if_alive(widget: QWidget) -> None:
+    try:
+        fit_on_screen(widget)
+    except RuntimeError:  # closed and deleted meanwhile
+        pass
 
 
 def _descends_from(widget: QWidget, ancestor: QWidget) -> bool:
@@ -715,7 +726,8 @@ class JishoLens:
             return
         parent = self._history_window if self._history_window is not None else None
         dlg = DataManagerWindow(self.ocr_data, self.history.sample_usage, parent,
-                                on_answer=self._on_answer_managed)
+                                on_answer=self._on_answer_managed,
+                                settings_of=lambda: self.settings)
         dlg.setWindowIcon(app_icon())
         dlg.changed.connect(self._on_data_managed)
         dlg.finished.connect(lambda _=0: setattr(self, "_data_manager", None))
@@ -794,7 +806,8 @@ class JishoLens:
             return
         parent = self._history_window if self._history_window is not None else None
         dlg = TranslationManagerWindow(self.tl_records, self.translation.cached,
-                                       lambda: history_usage(self.history), parent)
+                                       lambda: history_usage(self.history), parent,
+                                       settings_of=lambda: self.settings)
         dlg.setWindowIcon(app_icon())
         dlg.changed.connect(self._on_translations_managed)
         dlg.finished.connect(lambda _=0: setattr(self, "_tl_manager", None))
@@ -1086,6 +1099,8 @@ class JishoLens:
         new.window.geometry = old.window.geometry
         new.window.show_furigana = old.window.show_furigana
         new.window.show_romaji = old.window.show_romaji
+        new.window.answer_split = old.window.answer_split  # dragged while Settings was open
+        new.window.translation_split = old.window.translation_split
         self.settings = new
         if new.capture.hotkey != old.capture.hotkey or not self.hotkey_ok:
             self.hotkey_ok, message = self.hotkeys.register(new.capture.hotkey)

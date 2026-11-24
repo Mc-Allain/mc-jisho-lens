@@ -23,11 +23,13 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
+    QWidget,
 )
 
 from jisho_lens.core.categories import clean_category
 from jisho_lens.core.translation.records import TranslationRecord, TranslationStore
 from jisho_lens.ui.pack_review import _HTML, CategoryBox, _HtmlDelegate, diff_html, plain_tooltip
+from jisho_lens.ui.split_editor import ScrollText, flush, split_editor
 
 (COL_TICK, COL_JAPANESE, COL_TRANSLATION, COL_STATUS, COL_HISTORY, COL_SOURCE, COL_CATEGORY,
  COL_UPDATED) = range(8)
@@ -60,30 +62,27 @@ class EditTranslationsDialog(QDialog):
     Save changes. Equal to DeepL's (or emptied) removes the correction."""
 
     def __init__(self, store: TranslationStore, records: list[TranslationRecord],
-                 deepl_of, index: int = 0, parent=None) -> None:
+                 deepl_of, index: int = 0, parent=None, settings_of=None) -> None:
+        """`settings_of()`: the app's Settings (the text box height is remembered)."""
         super().__init__(parent)
         self.store, self.records, self.index = store, records, index
         self._deepl_of = deepl_of  # (Japanese) -> DeepL's cached translation or None
         # text key -> (English, English name or None), for the records you changed
         self.changes: dict[str, tuple[str, str | None]] = {}
         self.setWindowTitle("Edit translations")
-        self.resize(760, 520)
+        self.resize(760, 760)  # room for the text box (fitted to the screen)
         self.info = QLabel()
         self.info.setWordWrap(True)
-        self.japanese = QLabel()
-        self.japanese.setWordWrap(True)
-        self.japanese.setStyleSheet("font-size: 18px;")
-        self.japanese.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.deepl = QLabel()
-        self.deepl.setWordWrap(True)
-        self.deepl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        # long texts scroll inside these boxes instead of making the dialog taller
+        self.japanese = ScrollText(max_height=120)
+        self.japanese.setStyleSheet("QTextBrowser { background: transparent; "
+                                    "font-size: 18px; }")
+        self.deepl = ScrollText(max_height=100)
         self.name_box = QLineEdit()
         self.name_box.setStyleSheet("font-weight: bold;")
         self.editor = QPlainTextEdit()
         self.editor.setStyleSheet("font-size: 16px;")
-        self.diff = QLabel()
-        self.diff.setWordWrap(True)
-        self.diff.setTextFormat(Qt.TextFormat.RichText)
+        self.diff = ScrollText()
         self.warning = QLabel()
         self.warning.setStyleSheet("color: #e0a030;")
         self.warning.setWordWrap(True)
@@ -116,10 +115,15 @@ class EditTranslationsDialog(QDialog):
         name_row.addWidget(self.name_box, 1)
         layout.addLayout(name_row)
         layout.addWidget(QLabel("Right translation:"))
-        layout.addWidget(self.editor, 1)
-        layout.addWidget(QLabel("Differences (DeepL → right translation):"))
-        layout.addWidget(self.diff)
-        layout.addWidget(self.warning)
+        # the text box over the differences: drag the divider to change its height
+        below = QWidget()
+        below_layout = QVBoxLayout(below)
+        below_layout.setContentsMargins(0, 0, 0, 0)
+        below_layout.addWidget(QLabel("Differences (DeepL → right translation):"))
+        below_layout.addWidget(self.diff, 1)
+        below_layout.addWidget(self.warning)
+        self.splitter = split_editor(self.editor, below, settings_of, "translation_split")
+        layout.addWidget(self.splitter, 1)
         layout.addLayout(nav)
         self.editor.textChanged.connect(self._remember)
         self.name_box.textChanged.connect(self._remember)
@@ -199,13 +203,18 @@ class EditTranslationsDialog(QDialog):
         if self.changes:
             self.accept()
 
+    def done(self, result: int) -> None:  # noqa: D102
+        flush(self.splitter)  # a divider drag not saved yet
+        super().done(result)
+
 
 class TranslationManagerWindow(QDialog):
     changed = Signal()  # records were edited, labelled or deleted
 
     def __init__(self, store: TranslationStore, deepl_of=lambda ja: None,
-                 usage=lambda: {}, parent=None) -> None:
+                 usage=lambda: {}, parent=None, settings_of=None) -> None:
         super().__init__(parent)
+        self._settings_of = settings_of
         self.setWindowTitle("Manage translation data")
         self.resize(1180, 680)
         self.store = store
@@ -459,7 +468,8 @@ class TranslationManagerWindow(QDialog):
         if not sel:
             return
         dlg = EditTranslationsDialog(self.store, sel, self._deepl_of,
-                                     sel.index(start) if start in sel else 0, self)
+                                     sel.index(start) if start in sel else 0, self,
+                                     self._settings_of)
         if dlg.exec() != QDialog.DialogCode.Accepted or not dlg.changes:
             return
         by_key = {r.key: r for r in sel}

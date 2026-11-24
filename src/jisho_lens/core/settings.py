@@ -81,6 +81,10 @@ class WindowSettings:
     # other windows (History, Settings…) on a new capture: "above" keeps them open with the
     # new text window in front, "behind" keeps them in front of it, "close" closes them
     on_capture: str = "above"
+    # the text box / differences split in Edit answers and Edit translations (dragged
+    # sizes in pixels; empty = the default split)
+    answer_split: list[int] = field(default_factory=list)
+    translation_split: list[int] = field(default_factory=list)
 
 
 @dataclass

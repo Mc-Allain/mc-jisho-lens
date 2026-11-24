@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
+    QWidget,
 )
 
 from jisho_lens.core.categories import clean_category
@@ -36,6 +37,7 @@ from jisho_lens.ui.pack_review import (
     plain_tooltip,
     sample_html,
 )
+from jisho_lens.ui.split_editor import ScrollText, flush, split_editor
 
 THUMB = QSize(180, 50)
 (COL_TICK, COL_PICTURE, COL_OCR, COL_ANSWER, COL_STATUS, COL_SOURCE, COL_CATEGORY,
@@ -60,24 +62,21 @@ class EditAnswersDialog(QDialog):
     saved until Save changes."""
 
     def __init__(self, store: OcrDataStore, samples: list[Sample], index: int = 0,
-                 parent=None) -> None:
+                 parent=None, settings_of=None) -> None:
+        """`settings_of()`: the app's Settings (the text box height is remembered)."""
         super().__init__(parent)
         self.store, self.samples, self.index = store, samples, index
         # sample id -> (right text, speaker's name or None), for the samples you changed
         self.changes: dict[str, tuple[str, str | None]] = {}
         self.setWindowTitle("Edit answers")
-        self.resize(760, 520)
+        self.resize(760, 760)  # room for the text box (fitted to the screen)
         self.picture = QLabel()
         self.picture.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.picture.setMinimumHeight(120)
         self.info = QLabel()
         self.info.setWordWrap(True)
-        self.ocr = QLabel()
-        self.ocr.setWordWrap(True)
-        self.diff = QLabel()  # OCR read -> right text, the differences highlighted
-        self.diff.setWordWrap(True)
-        self.diff.setTextFormat(Qt.TextFormat.RichText)
-        self.ocr.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.ocr = ScrollText(max_height=120)  # a long capture scrolls here
+        self.diff = ScrollText()  # OCR read -> right text, highlighted; scrolls when long
         self.speaker_box = QLineEdit()
         self.speaker_box.setPlaceholderText("No speaker")
         self.speaker_box.setStyleSheet("font-size: 16px; font-weight: bold;")
@@ -114,10 +113,15 @@ class EditAnswersDialog(QDialog):
         speaker_row.addWidget(self.speaker_box, 1)
         layout.addLayout(speaker_row)
         layout.addWidget(QLabel("Right text:"))
-        layout.addWidget(self.editor, 1)
-        layout.addWidget(QLabel("Differences (OCR read → right text):"))
-        layout.addWidget(self.diff)
-        layout.addWidget(self.warning)
+        # the text box over the differences: drag the divider to change its height
+        below = QWidget()
+        below_layout = QVBoxLayout(below)
+        below_layout.setContentsMargins(0, 0, 0, 0)
+        below_layout.addWidget(QLabel("Differences (OCR read → right text):"))
+        below_layout.addWidget(self.diff, 1)
+        below_layout.addWidget(self.warning)
+        self.splitter = split_editor(self.editor, below, settings_of, "answer_split")
+        layout.addWidget(self.splitter, 1)
         layout.addLayout(nav)
         self.editor.textChanged.connect(self._remember)
         self.speaker_box.textChanged.connect(self._remember)
@@ -189,13 +193,18 @@ class EditAnswersDialog(QDialog):
         if self.changes:
             self.accept()
 
+    def done(self, result: int) -> None:  # noqa: D102
+        flush(self.splitter)  # a divider drag not saved yet
+        super().done(result)
+
 
 class DataManagerWindow(QDialog):
     changed = Signal()  # samples were edited, labelled or deleted
 
     def __init__(self, store: OcrDataStore, usage=lambda: {}, parent=None,
-                 on_answer=lambda sid, text, speaker=None: 0) -> None:
+                 on_answer=lambda sid, text, speaker=None: 0, settings_of=None) -> None:
         super().__init__(parent)
+        self._settings_of = settings_of
         self.setWindowTitle("Manage OCR data")
         self.resize(1180, 720)
         self.store = store
@@ -494,7 +503,7 @@ class DataManagerWindow(QDialog):
         if not sel:
             return
         dlg = EditAnswersDialog(self.store, sel, sel.index(start) if start in sel else 0,
-                                self)
+                                self, self._settings_of)
         if dlg.exec() != QDialog.DialogCode.Accepted or not dlg.changes:
             return
         packs = set()
