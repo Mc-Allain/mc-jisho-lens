@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import getpass
 import logging
+import os
 import sys
 import time
 
@@ -1339,9 +1340,21 @@ def ask_keep_translation(parent, english: str) -> str | None:
     return "keep" if clicked is keep else "deepl" if clicked is deepl else None
 
 
+def _keep_text_view_drawing() -> None:
+    """The text window never takes focus (the game keeps it). Chromium (Qt WebEngine) can
+    then decide the window is covered and stop drawing the text area until it is clicked,
+    leaving it blank after an edit or a settings change; turn that check off. Must run
+    before QApplication is created."""
+    flag = "--disable-features=CalculateNativeWinOcclusion"
+    current = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "")
+    if "CalculateNativeWinOcclusion" not in current:
+        os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = f"{current} {flag}".strip()
+
+
 def main() -> int:
     enable_per_monitor_dpi_awareness()
     setup_logging()
+    _keep_text_view_drawing()
     app = QApplication(sys.argv)
     app.setApplicationName("Jisho Lens")
     app.setQuitOnLastWindowClosed(False)

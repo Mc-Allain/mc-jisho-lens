@@ -9,6 +9,8 @@ import json
 from jisho_lens.core.analysis import Token
 from jisho_lens.dictionary.enrich import PageDictionary
 
+PAGE_BACKGROUND = "#1d1f24"  # the text area (also the view's colour before drawing)
+
 _CSS = """
 html, body { margin: 0; padding: 0; background: #1d1f24; color: #f1f1f1;
   font-family: "Yu Gothic UI", "Yu Gothic", "Meiryo", sans-serif; }

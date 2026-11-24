@@ -9,6 +9,7 @@ from __future__ import annotations
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QCloseEvent,
+    QColor,
     QFont,
     QFontMetrics,
     QGuiApplication,
@@ -35,7 +36,12 @@ from jisho_lens.core.analysis import Token
 from jisho_lens.core.ocr import ENGINE_NAMES
 from jisho_lens.core.ocr.preprocess import PRESETS
 from jisho_lens.dictionary.enrich import PageDictionary
-from jisho_lens.ui.render import page_for_message, page_for_plain, page_for_tokens
+from jisho_lens.ui.render import (
+    PAGE_BACKGROUND,
+    page_for_message,
+    page_for_plain,
+    page_for_tokens,
+)
 from jisho_lens.ui.winapi import exclude_from_capture
 
 # Button colors by what the button does (tinted fill + colored border and text, readable on
@@ -353,7 +359,10 @@ class MainWindow(QWidget):
         top.addWidget(self.romaji_btn)
 
         self.view = QWebEngineView()
-        self.view.page().setBackgroundColor(Qt.GlobalColor.transparent)
+        # the page's own dark colour (as in render.py): a part of the view the page hasn't
+        # drawn yet (e.g. just after the view grew) shows this, not black
+        self.view.page().setBackgroundColor(QColor(PAGE_BACKGROUND))
+        self.view.setStyleSheet(f"background: {PAGE_BACKGROUND};")
         self.editor = QPlainTextEdit()
         self.editor.setStyleSheet(
             f"background:#1d1f24; color:#f1f1f1; font-size:{font_size}px;"
