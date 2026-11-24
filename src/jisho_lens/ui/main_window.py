@@ -6,7 +6,7 @@ furigana sits over kanji, and a romaji line can be shown under each line.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QCloseEvent,
     QColor,
@@ -124,44 +124,62 @@ def _divider() -> QFrame:
     return line
 
 
+def _caption(text: str) -> QLabel:
+    """The small grey name in front of a group of buttons ("Japanese", "Translation")."""
+    label = QLabel(text)
+    label.setProperty("caption", True)
+    label.setStyleSheet("color: #8a8f99; font-size: 11px; font-weight: bold; "
+                        "text-transform: uppercase; padding-right: 2px;")
+    return label
+
+
 class GroupFlow(QLayout):
-    """Groups of controls in a row that wrap to more rows when the window is too narrow.
-    A group never splits, and its divider shows only between groups on the same row."""
+    """Groups of controls in rows. A group that doesn't fit after another starts a new row;
+    a group wider than the whole row wraps its own controls onto more lines, indented under
+    its caption. A divider shows only between groups on the same line; a group whose
+    controls are all hidden takes no room."""
 
     SPACING = 6
 
     def __init__(self, groups: list[tuple], align_right: bool = False) -> None:
         super().__init__()
         self.setContentsMargins(0, 0, 0, 0)
-        self._align_right = align_right
         self.changed = None  # called when a group's size changes (a button shown/hidden)
-        self._items = []  # (divider item or None, group item)
+        self._groups: list[dict] = []
         for i, group in enumerate(groups):
-            box = QWidget()
-            row = QHBoxLayout(box)
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(self.SPACING)
+            items = []  # QWidgetItem, or an int: a gap in pixels
+            caption = None
             for w in group:
                 if w == "gap":
-                    row.addSpacing(self.SPACING)
-                else:
-                    row.addWidget(w)
+                    items.append(self.SPACING)
+                    continue
+                if isinstance(w, str) and w.startswith("caption:"):
+                    w = caption = _caption(w.removeprefix("caption:"))
+                self.addChildWidget(w)
+                items.append(QWidgetItem(w))
             divider = None
             if i:
                 self.addChildWidget(line := _divider())
                 divider = QWidgetItem(line)
-            self.addChildWidget(box)
-            self._items.append((divider, QWidgetItem(box)))
+            self._groups.append({"divider": divider, "items": items, "caption": caption})
 
     # ---- QLayout
     def addItem(self, item) -> None:  # noqa: N802
         raise NotImplementedError("GroupFlow takes its groups in the constructor")
 
+    def _flat(self) -> list:
+        out = []
+        for g in self._groups:
+            if g["divider"] is not None:
+                out.append(g["divider"])
+            out.extend(i for i in g["items"] if not isinstance(i, int))
+        return out
+
     def count(self) -> int:
-        return sum(1 + (d is not None) for d, _g in self._items)
+        return len(self._flat())
 
     def itemAt(self, index: int):  # noqa: N802
-        flat = [x for d, g in self._items for x in (d, g) if x is not None]
+        flat = self._flat()
         return flat[index] if 0 <= index < len(flat) else None
 
     def takeAt(self, index: int):  # noqa: N802
@@ -180,8 +198,13 @@ class GroupFlow(QLayout):
         return QSize(self.one_row_width(), self._place(QRect(0, 0, 10**6, 0), apply=False))
 
     def minimumSize(self) -> QSize:  # noqa: N802
-        widest = max((g.sizeHint().width() for _d, g in self._shown()), default=0)
-        return QSize(widest, self._place(QRect(0, 0, widest, 0), apply=False))
+        widest = 0
+        for g in self._shown():
+            parts = self._visible(g)
+            cap = self._caption_width(g)
+            widest = max([widest] + [cap + self._width(i) for i in parts
+                                     if not self._is_caption(g, i)])
+        return QSize(widest, self._place(QRect(0, 0, max(widest, 1), 0), apply=False))
 
     def invalidate(self) -> None:
         super().invalidate()
@@ -192,66 +215,105 @@ class GroupFlow(QLayout):
         super().setGeometry(rect)
         self._place(rect, apply=True)
 
-    # ---- placing
-    def _shown(self):
-        """Groups with something to show (a group whose buttons are all hidden, like
-        Translate while the translation is shown, takes no room and no divider)."""
-        def visible(box) -> bool:
-            row = box.layout()
-            return not box.isHidden() and any(
-                (w := row.itemAt(i).widget()) is not None and not w.isHidden()
-                for i in range(row.count()))
+    # ---- measuring
+    @staticmethod
+    def _width(item) -> int:
+        return item if isinstance(item, int) else item.sizeHint().width()
 
-        return [(d, g) for d, g in self._items if visible(g.widget())]
+    @staticmethod
+    def _is_caption(g: dict, item) -> bool:
+        return not isinstance(item, int) and item.widget() is g["caption"]
+
+    def _visible(self, g: dict) -> list:
+        return [i for i in g["items"] if isinstance(i, int) or not i.widget().isHidden()]
+
+    def _caption_width(self, g: dict) -> int:
+        cap = g["caption"]
+        return cap.sizeHint().width() + self.SPACING if cap is not None else 0
+
+    def _shown(self) -> list[dict]:
+        """Groups with a visible control (a caption alone doesn't count)."""
+        return [g for g in self._groups
+                if any(not isinstance(i, int) and not i.widget().isHidden()
+                       and i.widget() is not g["caption"] for i in g["items"])]
+
+    def _group_width(self, g: dict) -> int:
+        parts = self._visible(g)
+        return sum(self._width(i) for i in parts) + self.SPACING * max(0, len(parts) - 1)
 
     def one_row_width(self) -> int:
-        """The width everything needs on one row."""
+        """The width everything needs on one line."""
         shown = self._shown()
-        width = sum(g.sizeHint().width() for _d, g in shown)
-        for i, (d, _g) in enumerate(shown):
-            if i and d is not None:
-                width += d.sizeHint().width() + 2 * self.SPACING
-            elif i:
-                width += self.SPACING
+        width = sum(self._group_width(g) for g in shown)
+        for g in shown[1:]:
+            d = g["divider"]
+            width += (d.sizeHint().width() if d is not None else 0) + 2 * self.SPACING
         return width
 
+    def _line_height(self) -> int:
+        heights = [i.sizeHint().height() for g in self._shown() for i in self._visible(g)
+                   if not isinstance(i, int)]
+        return max(heights, default=0)
+
+    # ---- placing
     def _place(self, rect: QRect, apply: bool) -> int:
         """Lay the groups out in `rect` (or only measure); returns the height used."""
-        rows, row, used = [], [], 0
-        for d, g in self._shown():
-            w = g.sizeHint().width()
-            lead = (d.sizeHint().width() + 2 * self.SPACING) if d is not None else self.SPACING
-            if row and used + lead + w > rect.width():
-                rows.append(row)
-                row, used = [], 0
-            row.append((d, g, lead if row else 0, w))
-            used += (lead if len(row) > 1 else 0) + w
-        if row:
-            rows.append(row)
-        y = rect.y()
-        hidden = {id(d) for d, _g in self._items if d is not None}
-        for n, row in enumerate(rows):
-            height = max(g.sizeHint().height() for _d, g, _l, _w in row)
-            width = sum(lead + w for _d, _g, lead, w in row)
-            x = rect.x() + (rect.width() - width if self._align_right else 0)
-            for d, g, lead, w in row:
-                if lead and d is not None:
-                    dw = d.sizeHint().width()
-                    if apply:
-                        d.setGeometry(QRect(x + self.SPACING, y, dw, height))
-                    hidden.discard(id(d))
+        shown = self._shown()
+        if not shown:
+            if apply:
+                self._hide_unused(set())
+            return 0
+        line_h = self._line_height()
+        left, right = rect.x(), rect.x() + max(rect.width(), 1)
+        x, y, line_has_items = left, rect.y(), False
+        used_dividers: set[int] = set()
+
+        def new_line():
+            nonlocal x, y, line_has_items
+            x, y, line_has_items = left, y + line_h + self.SPACING, False
+
+        def put(item, width):
+            if apply and not isinstance(item, int):
+                h = min(line_h, item.sizeHint().height())
+                item.setGeometry(QRect(x, y + (line_h - h) // 2, width, h))
+
+        for g in shown:
+            d = g["divider"]
+            lead = (d.sizeHint().width() + 2 * self.SPACING) if d is not None else 0
+            width = self._group_width(g)
+            if line_has_items and x + lead + width > right:
+                new_line()  # the whole group goes to the next line
+            if line_has_items and d is not None:
                 if apply:
-                    g.setGeometry(QRect(QPoint(x + lead, y), QSize(w, height)))
-                x += lead + w
-            y += height + (self.SPACING if n < len(rows) - 1 else 0)
-        if apply:  # dividers at the start of a row (or of hidden groups) aren't drawn
-            shown = {id(g) for _d, g in self._shown()}
-            for d, g in self._items:
-                if d is not None and id(d) in hidden:
-                    d.setGeometry(QRect())
-                if id(g) not in shown:  # an empty group takes no room (nor paints over)
-                    g.setGeometry(QRect())
-        return y - rect.y()
+                    d.setGeometry(QRect(x + self.SPACING, y, d.sizeHint().width(), line_h))
+                used_dividers.add(id(d))
+                x += lead
+            elif line_has_items:
+                x += self.SPACING
+            indent = x + self._caption_width(g)  # wrapped lines of this group start here
+            first = True
+            for item in self._visible(g):
+                w = self._width(item)
+                if not first and x + w > right and x > indent:
+                    x, y = indent, y + line_h + self.SPACING  # wrap inside the group
+                put(item, w)
+                x += w + (0 if isinstance(item, int) else self.SPACING)
+                first = False
+            x -= self.SPACING  # no space after the group's last control
+            line_has_items = True
+        if apply:
+            self._hide_unused(used_dividers)
+        return y + line_h - rect.y()
+
+    def _hide_unused(self, used_dividers: set[int]) -> None:
+        """Dividers not between two groups on a line, and the controls of empty groups."""
+        shown = {id(g) for g in self._shown()}
+        for g in self._groups:
+            d = g["divider"]
+            if d is not None and id(d) not in used_dividers:
+                d.setGeometry(QRect())
+            if id(g) not in shown and g["caption"] is not None:
+                g["caption"].setGeometry(QRect())  # a caption alone isn't shown
 
 
 class ElideLabel(QLabel):
@@ -348,12 +410,10 @@ class MainWindow(QWidget):
                                  "(nothing is saved; Redo Fix brings them back)")
         self.undo_btn.setVisible(False)
         self.undo_btn.clicked.connect(self.undo_corrections_requested)
-        top.addWidget(self.undo_btn)
         self.redo_btn = QPushButton("Redo Fix")
         self.redo_btn.setToolTip("Show your fix again")
         self.redo_btn.setVisible(False)
         self.redo_btn.clicked.connect(self.redo_corrections_requested)
-        top.addWidget(self.redo_btn)
         top.addWidget(_divider())  # display options
         top.addWidget(self.furigana_btn)
         top.addWidget(self.romaji_btn)
@@ -430,8 +490,8 @@ class MainWindow(QWidget):
         self.settings_btn = QPushButton("Settings")
         # bottom bar: actions on the left, OCR controls on the right; on a narrow window the
         # OCR controls wrap to a second row (see _fit_bottom_bar)
-        # groups: capture | the text | keeping it (OCR data, favorites, History); a group
-        # that doesn't fit goes to the next row (no overlapping buttons on a narrow window)
+        # a group that doesn't fit goes to the next row (no overlapping buttons on a narrow
+        # window); the groups are set up below
         self.actions_bar = QWidget()
         self.translate_btn = QPushButton("Translate")
         self.translate_btn.setToolTip("Translate this text to English (DeepL)")
@@ -452,29 +512,40 @@ class MainWindow(QWidget):
         self.tl_confirm_btn = QPushButton("✓ Good translation")
         self.tl_confirm_btn.clicked.connect(
             lambda _checked=False: self.translation_confirm_requested.emit())
+        self.tl_copy_btn = QPushButton("Copy")
+        self.tl_copy_btn.setToolTip("Copy the translation")
+        self.tl_copy_btn.clicked.connect(lambda _checked=False: self._copy_translation())
         self.tl_cancel_btn = QPushButton("Cancel")  # shown while editing the translation
         self.tl_cancel_btn.setToolTip("Stop editing the translation without saving (Esc)")
         self.tl_cancel_btn.clicked.connect(
             lambda _checked=False: self._leave_edit_mode(save=False))
         for b in (self.edit_tl_btn, self.tl_undo_btn, self.tl_redo_btn, self.tl_confirm_btn,
-                  self.tl_cancel_btn):
+                  self.tl_cancel_btn, self.tl_copy_btn):
             b.setVisible(False)
         # which translation buttons the app wants; while editing, only what that edit needs
         # is shown (the others are hidden, not just disabled)
         self._tl_want = {self.translate_btn: False, self.edit_tl_btn: False,
                          self.tl_undo_btn: False, self.tl_redo_btn: False,
-                         self.tl_confirm_btn: False}
+                         self.tl_confirm_btn: False, self.tl_copy_btn: False}
+        # the same for the Japanese group (Edit, Cancel and Copy are shown whenever there's
+        # text; Undo / Redo Fix and ✓ when the app says so)
+        self._ja_want = {self.undo_btn: False, self.redo_btn: False,
+                         self.confirm_btn: False, self.copy_btn: True}
+        # groups by what they act on: the Japanese text | its translation; then the
+        # general ones | reading the capture again (OCR). Each has a small caption, so the
+        # two Undo Fix / Redo Fix / Cancel can't be mixed up.
         self.actions_flow = GroupFlow([
-            (self.recapture_btn,), (self.edit_btn, self.cancel_edit_btn, self.copy_btn),
-            (self.translate_btn, self.edit_tl_btn, self.tl_cancel_btn, self.tl_undo_btn,
-             self.tl_redo_btn, self.tl_confirm_btn),
-            (self.confirm_btn, self.favorite_btn, self.history_btn)])
+            ("caption:Japanese", self.edit_btn, self.cancel_edit_btn, self.undo_btn,
+             self.redo_btn, self.confirm_btn, self.copy_btn),
+            ("caption:Translation", self.translate_btn, self.edit_tl_btn, self.tl_cancel_btn,
+             self.tl_undo_btn, self.tl_redo_btn, self.tl_confirm_btn, self.tl_copy_btn)])
         self.actions_bar.setLayout(self.actions_flow)
-        # groups: reading again (engine, image filter, Retry) | settings
         self.ocr_bar = QWidget()
         self.ocr_flow = GroupFlow([
-            (engine_label, self.engine_box, "gap", preset_label, self.preset_box,
-             self.retry_btn), (self.settings_btn,)], align_right=True)
+            ("caption:General", self.recapture_btn, self.favorite_btn, self.history_btn,
+             self.settings_btn),
+            ("caption:Reading", engine_label, self.engine_box, "gap", preset_label,
+             self.preset_box, self.retry_btn)])
         self.ocr_bar.setLayout(self.ocr_flow)
         self._fit_timer = QTimer(self)  # one row or two, again after buttons show/hide
         self._fit_timer.setSingleShot(True)
@@ -493,7 +564,7 @@ class MainWindow(QWidget):
         roles = {
             "capture": (self.recapture_btn, self.retry_btn), "edit": (self.edit_btn,),
             "cancel": (self.cancel_edit_btn, self.tl_cancel_btn),
-            "copy": (self.copy_btn,), "confirm": (self.confirm_btn,),
+            "copy": (self.copy_btn, self.tl_copy_btn), "confirm": (self.confirm_btn,),
             "favorite": (self.favorite_btn,), "history": (self.history_btn,),
             "undo": (self.undo_btn, self.redo_btn),
             "display": (self.furigana_btn, self.romaji_btn),
@@ -612,6 +683,7 @@ class MainWindow(QWidget):
         self._tl_want[self.tl_undo_btn] = shown and corrected and not undone
         self._tl_want[self.tl_redo_btn] = undone
         self._tl_want[self.tl_confirm_btn] = shown
+        self._tl_want[self.tl_copy_btn] = shown
         self.tl_confirm_btn.setEnabled(shown and not saved)
         if undone:
             text, tip = ("Save Undo", "Keep DeepL's translation as right (your corrected "
@@ -626,21 +698,24 @@ class MainWindow(QWidget):
         self._apply_edit_visibility()
 
     def _apply_edit_visibility(self) -> None:
-        """Editing the Japanese: its Save Edit and Cancel, no translation buttons. Editing
-        the translation: its Save Edit and Cancel only (no Edit, no other translation
-        buttons). Not editing: the buttons the app wants."""
+        """The same rule for both groups. Editing one: only its Save Edit and Cancel are
+        shown, and the other group is hidden (no ✓, Undo / Redo Fix or Copy while editing).
+        Not editing: the buttons the app wants."""
+        if not hasattr(self, "_ja_want"):
+            return  # still being built
         editing = self.stack.currentWidget() is self.edit_page
         target = self._edit_target if editing else None
-        for button, want in self._tl_want.items():
-            if target == "ja":
-                button.setVisible(False)
-            elif target == "en":
-                button.setVisible(button is self.edit_tl_btn)
-            else:
-                button.setVisible(want)
-        self.tl_cancel_btn.setVisible(target == "en")
-        self.cancel_edit_btn.setVisible(target == "ja")
-        self.edit_btn.setVisible(target != "en")
+        groups = (("ja", self.edit_btn, self.cancel_edit_btn, self._ja_want),
+                  ("en", self.edit_tl_btn, self.tl_cancel_btn, self._tl_want))
+        for name, edit, cancel, wants in groups:
+            for button, want in wants.items():
+                if target is None:
+                    button.setVisible(want)
+                else:  # editing: this group shows only Save Edit / Cancel, the other none
+                    button.setVisible(target == name and button is edit)
+            cancel.setVisible(target == name)
+            if name == "ja":
+                edit.setVisible(target in (None, "ja"))
 
     @property
     def english(self) -> str | None:
@@ -693,7 +768,7 @@ class MainWindow(QWidget):
         "✓ Saved" (disabled) when the text and name shown are what's saved; "Save Undo"
         after Undo (the text as OCR read it isn't saved yet); otherwise "✓ Correct"."""
         self._undone = collecting and undone  # Save Edit then saves even without changes
-        self.confirm_btn.setVisible(collecting)
+        self._ja_want[self.confirm_btn] = collecting
         self.confirm_btn.setEnabled(collecting and not confirmed)
         if confirmed:
             text, tip = "✓ Saved", "The text and name shown are saved as the right answer"
@@ -705,6 +780,7 @@ class MainWindow(QWidget):
                          "(only when OCR data collection is on)")
         self.confirm_btn.setText(text)
         self.confirm_btn.setToolTip(tip)
+        self._apply_edit_visibility()
 
     def set_favorite(self, available: bool, favorite: bool = False) -> None:
         """Show the star while the text on screen is a History capture."""
@@ -724,8 +800,9 @@ class MainWindow(QWidget):
     def set_corrections(self, count: int, redo: bool = False) -> None:
         """Undo Fix while the text has `count` > 0 of your earlier fixes; Redo Fix (instead)
         after Undo Fix, while the fix can be shown again."""
-        self.undo_btn.setVisible(count > 0 and not redo)
-        self.redo_btn.setVisible(redo)
+        self._ja_want[self.undo_btn] = count > 0 and not redo
+        self._ja_want[self.redo_btn] = redo
+        self._apply_edit_visibility()
 
     def _set_buttons_enabled(self, enabled: bool) -> None:
         for w in (self.recapture_btn, self.edit_btn, self.copy_btn, self.retry_btn,
@@ -773,6 +850,7 @@ class MainWindow(QWidget):
         button.setToolTip("Save the edited " + ("text" if target == "ja" else "translation"))
         self._set_active(button, True)
         self._apply_edit_visibility()
+        self._fit_bottom_bar()
         self.activateWindow()
         self.editor.setFocus()
 
@@ -808,6 +886,11 @@ class MainWindow(QWidget):
                     or getattr(self, "_undone", False)):
                 # the app re-analyzes and calls show_text
                 self.text_edited.emit(new_lines, speaker)
+
+    def _copy_translation(self) -> None:
+        if self._english:
+            QGuiApplication.clipboard().setText(self._english)
+            self.status_label.setText("Translation copied")
 
     def _copy(self) -> None:
         QGuiApplication.clipboard().setText(self.text())
@@ -861,6 +944,20 @@ class MainWindow(QWidget):
             height = flow.heightForWidth(width)
             if bar.minimumHeight() != height:
                 bar.setMinimumHeight(height)
+        # the window can't get shorter than its buttons need (plus some text area): on a
+        # narrow window the groups wrap onto more lines
+        bars = [self.actions_bar.minimumHeight(), self.ocr_bar.minimumHeight()]
+        bottom = (sum(bars) + self.bottom.spacing()
+                  if direction == QBoxLayout.Direction.TopToBottom else max(bars))
+        layout = self.layout()
+        text_area = max(60, self.stack.currentWidget().minimumSizeHint().height())
+        need = (m.top() + m.bottom() + self._top_bar_height() + text_area + bottom
+                + 2 * layout.spacing())
+        if self.minimumHeight() != max(170, need):
+            self.setMinimumHeight(max(170, need))
+
+    def _top_bar_height(self) -> int:
+        return max(self.furigana_btn.sizeHint().height(), self.speaker_label.sizeHint().height())
 
     def _emit_geometry(self) -> None:
         g = self.geometry()

@@ -420,7 +420,7 @@ def test_bottom_buttons_never_overlap(h, width):
         h.w.resize(width, 300)
         h.pump(40)
         rects = _bottom_controls_rects(h.w)
-        assert len(rects) >= 10
+        assert len(rects) >= 9  # editing: only Save Edit / Cancel in that group
         for i, (a, ra) in enumerate(rects):
             assert h.w.rect().contains(ra), (a.text() if hasattr(a, "text") else a, width)
             for b, rb in rects[i + 1:]:

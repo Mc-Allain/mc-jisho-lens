@@ -329,12 +329,19 @@ def test_settings_auto_off_disables_show_japanese_and_cache_clear(tmp_path, deep
 
 
 def test_empty_translation_group_leaves_no_double_divider(tmp_path, deepl):
+    def groups_shown(h):
+        return [g for g in h.w.actions_flow._shown()]
+
+    def translation_shown(h):
+        return any(any(getattr(i, "widget", lambda: None)() is h.w.translate_btn
+                       or getattr(i, "widget", lambda: None)() is h.w.edit_tl_btn
+                       for i in g["items"]) for g in groups_shown(h))
+
     with make(tmp_path, deepl) as h:
         h.pump()  # no text yet: every translation button is hidden
-        group = h.w.translate_btn.parentWidget()
-        shown = [g.widget() for _d, g in h.w.actions_flow._shown()]
-        assert group not in shown and len(shown) == 3
+        assert not translation_shown(h) and len(groups_shown(h)) == 1  # Japanese only
         h.capture("c1", SPK, OCR)
         settle(h)  # translated: Translate hidden, Edit translation and ✓ shown
         assert h.w.translate_btn.isHidden() and not h.w.edit_tl_btn.isHidden()
-        assert group in [g.widget() for _d, g in h.w.actions_flow._shown()]
+        assert translation_shown(h)
+

@@ -282,29 +282,75 @@ def test_cancel_and_esc_save_nothing(tmp_path, deepl):
 
 def visible(h):
     w = h.w
-    names = {w.edit_btn: "Edit", w.cancel_edit_btn: "Cancel", w.translate_btn: "Translate",
-             w.edit_tl_btn: "Edit translation", w.tl_cancel_btn: "TL Cancel",
-             w.tl_undo_btn: "TL Undo", w.tl_redo_btn: "TL Redo", w.tl_confirm_btn: "TL ✓"}
+    names = {w.edit_btn: "Edit", w.cancel_edit_btn: "Cancel", w.undo_btn: "Undo",
+             w.redo_btn: "Redo", w.confirm_btn: "✓", w.copy_btn: "Copy",
+             w.translate_btn: "Translate", w.edit_tl_btn: "Edit translation",
+             w.tl_cancel_btn: "TL Cancel", w.tl_undo_btn: "TL Undo", w.tl_redo_btn: "TL Redo",
+             w.tl_confirm_btn: "TL ✓", w.tl_copy_btn: "TL Copy"}
     return {n for b, n in names.items() if not b.isHidden()}
 
 
-def test_each_edit_shows_only_its_own_buttons(tmp_path, deepl):
+def fixed_and_corrected(h, monkeypatch):
+    """The Japanese fixed (Undo Fix offered) and a corrected translation (TL Undo Fix)."""
+    import jisho_lens.app as appmod
+
+    monkeypatch.setattr(appmod, "ask_keep_translation", lambda parent, english: "keep")
+    corrected(h)
+    h.edit(FIX)  # learn the Japanese fix; keep the corrected translation
+    h.capture("c2", SPK, OCR)  # the fix is shown: Undo Fix; the correction: TL Undo Fix
+    assert h.w.english == MINE
+
+
+def test_each_edit_shows_only_its_own_save_and_cancel(tmp_path, deepl, monkeypatch):
     with make(tmp_path, deepl) as h:
-        corrected(h)  # translation group: Edit translation, Undo Fix, ✓ Saved
+        fixed_and_corrected(h, monkeypatch)
         before = visible(h)
-        assert before == {"Edit", "Edit translation", "TL Undo", "TL ✓"}
-        h.w.edit_tl_btn.click()
-        assert visible(h) == {"Edit translation", "TL Cancel"}  # Save Edit + its Cancel
+        assert before == {"Edit", "Undo", "✓", "Copy", "Edit translation", "TL Undo",
+                          "TL ✓", "TL Copy"}
+        h.w.edit_tl_btn.click()  # Edit translation: its Save Edit + Cancel, nothing else
+        assert visible(h) == {"Edit translation", "TL Cancel"}
         assert h.w.edit_tl_btn.text() == "Save Edit"
         assert h.w.editor.toPlainText() == MINE
         assert h.w.speaker_caption.text() == "Name (English)"
         h.w.tl_cancel_btn.click()
         assert visible(h) == before
-        h.w.edit_btn.click()
-        assert visible(h) == {"Edit", "Cancel"}  # no translation buttons
-        assert h.w.editor.toPlainText() == OCR[0]
+        h.w.edit_btn.click()  # Edit (Japanese): its Save Edit + Cancel, nothing else
+        assert visible(h) == {"Edit", "Cancel"}
+        assert h.w.edit_btn.text() == "Save Edit"
+        assert h.w.editor.toPlainText() == FIX[0]
         h.w.cancel_edit_btn.click()
         assert visible(h) == before
+
+
+def test_save_edit_brings_the_buttons_back(tmp_path, deepl, monkeypatch):
+    with make(tmp_path, deepl) as h:
+        fixed_and_corrected(h, monkeypatch)
+        edit_tl(h, "ANOTHER")  # Save Edit on the translation
+        assert {"Edit", "Copy", "Edit translation", "TL Copy"} <= visible(h)
+        assert "Cancel" not in visible(h) and "TL Cancel" not in visible(h)
+
+
+def test_edit_with_nothing_translated(tmp_path, deepl):
+    with make(tmp_path, deepl, auto=False) as h:
+        h.capture("c1", SPK, OCR)
+        assert visible(h) == {"Edit", "✓", "Copy", "Translate"}
+        h.w.edit_btn.click()
+        assert visible(h) == {"Edit", "Cancel"}  # Translate hidden while editing too
+        h.w.cancel_edit_btn.click()
+        assert visible(h) == {"Edit", "✓", "Copy", "Translate"}
+
+
+def test_copy_translation(tmp_path, deepl):
+    from PySide6.QtGui import QGuiApplication
+
+    with make(tmp_path, deepl) as h:
+        h.capture("c1", SPK, OCR)
+        settle(h)
+        h.w.tl_copy_btn.click()
+        assert QGuiApplication.clipboard().text() == DEEPL
+        assert h.status == "Translation copied"
+        h.w.copy_btn.click()  # the Japanese Copy still copies the Japanese
+        assert QGuiApplication.clipboard().text() == OCR[0]
 
 
 def test_translation_arriving_while_editing_the_japanese_stays_hidden(tmp_path):
