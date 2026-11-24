@@ -6,6 +6,10 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QFrame, QSplitter, QTextBrowser, QWidget
 
+# the frame of an area that scrolls inside itself (text boxes, the merge review's packs),
+# so it is clear there can be more than what shows
+SCROLL_FRAME = "border: 1px solid #4a5060; border-radius: 4px;"
+
 
 class _Split(QSplitter):
     """Without a remembered position, the first showing shares the height: about 60 %
@@ -103,10 +107,16 @@ class ScrollText(QTextBrowser):
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.setOpenLinks(False)
         self.setMinimumHeight(28)
-        self.setStyleSheet("QTextBrowser { background: transparent; }")
+        self.set_font_size(0)
         self._max = max_height
         if max_height:
             self.setMaximumHeight(max_height)
+
+    def set_font_size(self, px: int) -> None:
+        """The framed look (it scrolls inside itself), with a text size (0: the default)."""
+        size = f" font-size: {px}px;" if px else ""
+        self.setStyleSheet(f"QTextBrowser {{ background: #1a1c21; {SCROLL_FRAME} "
+                           f"padding: 2px 4px;{size} }}")
 
     def setText(self, text: str) -> None:  # noqa: N802
         self._text = text
@@ -124,7 +134,7 @@ class ScrollText(QTextBrowser):
         if not self._max:
             return
         self.document().setTextWidth(max(100, self.viewport().width()))
-        wanted = int(self.document().size().height()) + 6
+        wanted = int(self.document().size().height()) + 12  # + frame and padding
         self.setFixedHeight(max(28, min(self._max, wanted)))
 
     def resizeEvent(self, event) -> None:  # noqa: N802

@@ -397,7 +397,13 @@ class PackReviewDialog(QDialog):
         self.packs_scroll = QScrollArea()
         self.packs_scroll.setWidget(self._packs_box)
         self.packs_scroll.setWidgetResizable(True)
+        # framed: with more than four packs the list scrolls, and the frame shows it
+        from jisho_lens.ui.split_editor import SCROLL_FRAME
+
         self.packs_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.packs_scroll.setObjectName("packs")
+        self.packs_scroll.setStyleSheet(f"QScrollArea#packs {{ {SCROLL_FRAME} }}")
+        self._packs_box.setContentsMargins(6, 4, 6, 4)
         self.packs_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         layout.addWidget(self.packs_scroll)
         self.add_packs_btn = QPushButton("Add packs…")
@@ -490,7 +496,7 @@ class PackReviewDialog(QDialog):
         spacing = self._packs_layout.spacing()
         shown = rows[:self.PACKS_SHOWN]
         height = sum(r.sizeHint().height() for r in shown) + spacing * (len(shown) - 1)
-        self.packs_scroll.setFixedHeight(height + 2)
+        self.packs_scroll.setFixedHeight(height + 2 + 8)  # + frame and inner margins
 
     @property
     def packs(self) -> list:

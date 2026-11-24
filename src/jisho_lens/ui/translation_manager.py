@@ -98,8 +98,7 @@ class EditTranslationsDialog(QDialog):
         self.info.setWordWrap(True)
         # long texts scroll inside these boxes instead of making the dialog taller
         self.japanese = ScrollText(max_height=120)
-        self.japanese.setStyleSheet("QTextBrowser { background: transparent; "
-                                    "font-size: 18px; }")
+        self.japanese.set_font_size(18)
         self.deepl = ScrollText(max_height=100)
         self.name_box = QLineEdit()
         self.name_box.setStyleSheet("font-weight: bold;")
