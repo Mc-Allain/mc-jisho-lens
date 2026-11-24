@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QFrame, QSplitter, QTextBrowser, QWidget
 # the frame of an area that scrolls inside itself (text boxes, the merge review's packs),
 # so it is clear there can be more than what shows
 SCROLL_FRAME = "border: 1px solid #4a5060; border-radius: 4px;"
+BOX_BACKGROUND = "#1a1c21"  # inside a framed text box
 
 
 class _Split(QSplitter):
@@ -115,8 +116,11 @@ class ScrollText(QTextBrowser):
     def set_font_size(self, px: int) -> None:
         """The framed look (it scrolls inside itself), with a text size (0: the default)."""
         size = f" font-size: {px}px;" if px else ""
-        self.setStyleSheet(f"QTextBrowser {{ background: #1a1c21; {SCROLL_FRAME} "
-                           f"padding: 2px 4px;{size} }}")
+        # the scrollbar on the box's own colour too (a scroll area paints the window colour
+        # behind its scrollbar otherwise, and the track is transparent)
+        self.setStyleSheet(f"QTextBrowser {{ background: {BOX_BACKGROUND}; {SCROLL_FRAME}"
+                           f"{size} }} QScrollBar {{ background: {BOX_BACKGROUND}; }}")
+        self.document().setDocumentMargin(4)  # not padding: the scrollbar stays at the edge
 
     def setText(self, text: str) -> None:  # noqa: N802
         self._text = text

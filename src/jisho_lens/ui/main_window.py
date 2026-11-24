@@ -455,8 +455,14 @@ class MainWindow(QWidget):
         self.tl_view = QTextBrowser()
         self.tl_view.setOpenLinks(False)
         self.tl_view.setFrameShape(QFrame.Shape.NoFrame)
+        # the space around the text is the document's margin, not the box's padding (that
+        # would push the scrollbar in from the right edge)
+        # its scrollbar on the same colour as the text (the track is transparent, and a
+        # scroll area paints the window colour behind it otherwise)
         self.tl_view.setStyleSheet(f"QTextBrowser {{ background: {PAGE_BACKGROUND}; "
-                                   "color: #e9e4d8; padding: 6px 10px; }")
+                                   "color: #e9e4d8; } "
+                                   f"QScrollBar {{ background: {PAGE_BACKGROUND}; }}")
+        self.tl_view.document().setDocumentMargin(10)
         self.tl_stack = QStackedWidget()  # the translation, or its editor while editing
         self.tl_stack.addWidget(self.tl_view)
         self.tl_note = QLabel()  # "Translating…", or why there is no translation

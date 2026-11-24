@@ -132,6 +132,9 @@ def _depth(widget: QWidget) -> int:
 class JishoLens:
     def __init__(self, app: QApplication) -> None:
         self.app = app
+        from jisho_lens.ui.scrollbars import apply_to
+
+        apply_to(app)  # one scrollbar design in every window
         self.settings = Settings.load()
         self._excluded: list = []  # child windows left out of the capture being taken
         self._settle_until = 0.0  # ignore activations until then (overlay closing)

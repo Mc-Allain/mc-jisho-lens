@@ -8,6 +8,7 @@ import json
 
 from jisho_lens.core.analysis import Token
 from jisho_lens.dictionary.enrich import PageDictionary
+from jisho_lens.ui.scrollbars import CSS as SCROLLBAR_CSS
 
 PAGE_BACKGROUND = "#1d1f24"  # the text area (also the view's colour before drawing)
 
@@ -296,6 +297,7 @@ def _page(body: str, font_size: int, tokens: list[dict], kanji: dict, dict_state
     return (
         "<!doctype html><html lang='ja'><head><meta charset='utf-8'><style>"
         + _CSS % {"size": font_size}
+        + SCROLLBAR_CSS
         + "</style></head><body" + (" class='hide-jp'" if hide_japanese else "") + ">"
         + body + "<div id='pop'></div><script>" + js
         + "</script></body></html>"
