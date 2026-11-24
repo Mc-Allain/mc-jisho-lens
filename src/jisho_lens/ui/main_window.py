@@ -145,11 +145,18 @@ class GroupFlow(QLayout):
 
     SPACING = 6
 
-    def __init__(self, groups: list[tuple], align_right: bool = False) -> None:
+    def __init__(self, groups: list[tuple], align_right: bool = False,
+                 trailing: QWidget | None = None) -> None:
+        """`trailing`: a widget kept at the right edge of the last line (a value such as
+        "OCR DATA own data"); it moves to a line of its own when the buttons need the room."""
         super().__init__()
         self.setContentsMargins(0, 0, 0, 0)
         self.changed = None  # called when a group's size changes (a button shown/hidden)
         self._groups: list[dict] = []
+        self._trailing = None
+        if trailing is not None:
+            self.addChildWidget(trailing)
+            self._trailing = QWidgetItem(trailing)
         for i, group in enumerate(groups):
             items = []  # QWidgetItem, or an int: a gap in pixels
             caption = None
@@ -177,6 +184,8 @@ class GroupFlow(QLayout):
             if g["divider"] is not None:
                 out.append(g["divider"])
             out.extend(i for i in g["items"] if not isinstance(i, int))
+        if self._trailing is not None:
+            out.append(self._trailing)
         return out
 
     def count(self) -> int:
@@ -252,18 +261,25 @@ class GroupFlow(QLayout):
         for g in shown[1:]:
             d = g["divider"]
             width += (d.sizeHint().width() if d is not None else 0) + 2 * self.SPACING
+        if self._trailing_shown():
+            width += 3 * self.SPACING + self._trailing.sizeHint().width()
         return width
+
+    def _trailing_shown(self) -> bool:
+        return self._trailing is not None and not self._trailing.widget().isHidden()
 
     def _line_height(self) -> int:
         heights = [i.sizeHint().height() for g in self._shown() for i in self._visible(g)
                    if not isinstance(i, int)]
+        if self._trailing_shown():
+            heights.append(self._trailing.sizeHint().height())
         return max(heights, default=0)
 
     # ---- placing
     def _place(self, rect: QRect, apply: bool) -> int:
         """Lay the groups out in `rect` (or only measure); returns the height used."""
         shown = self._shown()
-        if not shown:
+        if not shown and not self._trailing_shown():
             if apply:
                 self._hide_unused(set())
             return 0
@@ -305,6 +321,14 @@ class GroupFlow(QLayout):
                 first = False
             x -= self.SPACING  # no space after the group's last control
             line_has_items = True
+        if self._trailing_shown():
+            item = self._trailing
+            width = min(item.sizeHint().width(), right - left)
+            if line_has_items and x + 3 * self.SPACING + width > right:
+                x, y = left, y + line_h + self.SPACING  # its own line, still at the right
+            if apply:
+                h = min(line_h, item.sizeHint().height())
+                item.setGeometry(QRect(right - width, y + (line_h - h) // 2, width, h))
         if apply:
             self._hide_unused(used_dividers)
         return y + line_h - rect.y()
@@ -510,9 +534,6 @@ class MainWindow(QWidget):
         top = QHBoxLayout()
         top.addWidget(self.speaker_label)
         top.addSpacing(8)
-        top.addWidget(self.ocr_chip)
-        top.addSpacing(10)
-        top.addWidget(self.tl_chip)
         top.addStretch(1)
         top.addWidget(self.status_label)
         self.undo_btn = QPushButton("Undo Fix")
@@ -663,14 +684,16 @@ class MainWindow(QWidget):
         # general ones | reading the capture again (OCR). Each has a small caption, so the
         # two Undo Fix / Redo Fix / Cancel can't be mixed up.
         self.ja_bar = QWidget()
+        # each row ends with what its data is made of, at the right edge
         self.ja_flow = GroupFlow([
             ("caption:Japanese", self.edit_btn, self.cancel_edit_btn, self.undo_btn,
-             self.redo_btn, self.confirm_btn, self.copy_btn)])
+             self.redo_btn, self.confirm_btn, self.copy_btn)], trailing=self.ocr_chip)
         self.ja_bar.setLayout(self.ja_flow)
         self.tl_bar = QWidget()
         self.tl_flow = GroupFlow([
             ("caption:Translation", self.translate_btn, self.edit_tl_btn, self.tl_cancel_btn,
-             self.tl_undo_btn, self.tl_redo_btn, self.tl_confirm_btn, self.tl_copy_btn)])
+             self.tl_undo_btn, self.tl_redo_btn, self.tl_confirm_btn, self.tl_copy_btn)],
+            trailing=self.tl_chip)
         self.tl_bar.setLayout(self.tl_flow)
         # at the bottom of the window: the general ones | reading the capture again
         self.actions_flow = GroupFlow([
@@ -838,8 +861,9 @@ class MainWindow(QWidget):
         mark = (f"<div style='color:#e07bb0; font-size:12px'>{html_escape(self._english_mark)}"
                 "</div>" if self._english_mark else "")
         size = max(12, int(self._font_size * 0.8))
+        # the mark and the text as blocks of their own (the mark sits above the text)
         self.tl_view.setHtml(f"<div style='font-family:\"Segoe UI\"; font-size:{size}px'>"
-                             f"{mark}{body}</div>")
+                             f"{mark}<p style='margin:0'>{body}</p></div>")
 
     # ---------- content ----------
     def set_engine_preset(self, engine: str, preset: str) -> None:
@@ -1204,6 +1228,10 @@ class MainWindow(QWidget):
                 + 2 * layout.spacing())
         if self.minimumHeight() != max(170, need):
             self.setMinimumHeight(max(170, need))
+            if self.isVisible():  # it may have grown past the screen's bottom: back on it
+                from jisho_lens.ui.fit_screen import fit_on_screen
+
+                QTimer.singleShot(0, lambda: self.isVisible() and fit_on_screen(self))
 
     def _top_bar_height(self) -> int:
         return max(self.furigana_btn.sizeHint().height(), self.speaker_label.sizeHint().height())
