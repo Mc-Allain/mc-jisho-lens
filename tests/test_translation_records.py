@@ -168,7 +168,7 @@ def test_edit_translation_saves_a_correction(tmp_path, deepl):
         assert tl(h) == (MINE, "edited", "Corrected translation", "✓ Saved", False, True,
                          False)
         assert h.lens.tl_records.get("\n".join(OCR)).en == MINE
-        assert "Translations: own data" in h.w.data_label.full_text()
+        assert h.w.tl_chip.full_text() == "own data"
 
 
 def test_same_text_again_shows_the_correction_without_deepl(tmp_path, deepl):

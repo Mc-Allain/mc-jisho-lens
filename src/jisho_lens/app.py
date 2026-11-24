@@ -873,10 +873,10 @@ class JishoLens:
             details += "\n\nCollection is off (Settings → OCR data)."
         fixes, good = self.tl_records.counts()
         tl = "own data" if fixes or good else "none"
-        details += (f"\n\nTranslations: {fixes} corrected, {good} marked ✓ (own data)"
-                    if fixes or good else "\n\nTranslations: none corrected yet")
-        self._window.set_data_label(f"OCR data: {label} · Translations: {tl}",
-                                    plain_tooltip(details))
+        tl_details = (f"Translation data: {fixes} corrected, {good} marked ✓ (own data)"
+                      if fixes or good else "Translation data: no corrected translations yet")
+        self._window.set_data_labels(label, plain_tooltip(details), tl,
+                                     plain_tooltip(tl_details))
 
     def open_capture(self, capture_id: int) -> None:
         capture = self.history.get(capture_id)

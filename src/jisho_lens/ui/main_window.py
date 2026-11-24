@@ -347,6 +347,106 @@ class ElideLabel(QLabel):
                                                    max(0, self.width())))
 
 
+class ValueChip(QWidget):
+    """'OCR DATA [own data]': a small grey caption, then the value in a tinted box in the
+    colour of what it is about; dimmed when the value is "none". Long values are shortened
+    with … (the full text and details are in the hover text)."""
+
+    VALUE_MIN = 90  # the value keeps at least this much (its first words)
+
+    def __init__(self, caption: str, color: str, short: str = "") -> None:
+        super().__init__()
+        self._color = color
+        self._captions = (caption.upper(), (short or caption).upper())
+        self.caption = QLabel(self._captions[0])
+        self.caption.setStyleSheet("color: #8a8f99; font-size: 10px; font-weight: bold;")
+        self.caption.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        self.value = _ChipValue()
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        row.addWidget(self.caption)
+        row.addWidget(self.value, 1)
+        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        self.set_value("none")
+
+    def set_value(self, text: str, details: str = "") -> None:
+        empty = text.strip().lower() in ("", "none")
+        color = "#6f7580" if empty else self._color
+        self.value.setStyleSheet(
+            f"color: {color}; font-size: 12px; font-weight: bold; padding: 1px 6px; "
+            f"border: 1px solid {_rgba(color, 0.55)}; border-radius: 4px; "
+            f"background: {_rgba(color, 0.0 if empty else 0.14)};")
+        self.value.set_full_text(text or "none")
+        self.setToolTip(details)
+
+    def full_text(self) -> str:
+        return self.value.full_text()
+
+    def set_short(self, short: bool) -> None:
+        """A narrow window: the short caption ("OCR", "TL"); it never gets cut."""
+        self.caption.setText(self._captions[1 if short else 0])
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        value = min(self.value.sizeHint().width(), self.VALUE_MIN)
+        return QSize(self.caption.sizeHint().width() + 4 + value,
+                     super().minimumSizeHint().height())
+
+
+class _StatusLabel(QLabel):
+    """The status message: shortened with … when there is no room (it gives way to the
+    data labels), the whole message on hover; text() is always the whole message."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._full = ""
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+
+    def setText(self, text: str) -> None:  # noqa: N802
+        self._full = text or ""
+        self.setToolTip(self._full)
+        self._elide()
+
+    def text(self) -> str:
+        return self._full
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        return QSize(self.fontMetrics().horizontalAdvance(self._full) + 4,
+                     super().sizeHint().height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(30, super().minimumSizeHint().height())
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        self._elide()
+
+    def _elide(self) -> None:
+        super().setText(self.fontMetrics().elidedText(
+            self._full, Qt.TextElideMode.ElideRight, max(0, self.width())))
+
+
+class _ChipValue(ElideLabel):
+    """As wide as its text when there is room (not stretched), shortened with … when not."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+
+    def sizeHint(self) -> QSize:  # noqa: N802
+        hint = super().sizeHint()
+        width = self.fontMetrics().horizontalAdvance(self.full_text()) + 16
+        return QSize(width, hint.height())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802
+        return QSize(40, super().minimumSizeHint().height())
+
+    def _elide(self) -> None:
+        room = max(0, self.width() - 14)  # inside the padding and border
+        self.setText(self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight,
+                                                   room))
+
+
 class MainWindow(QWidget):
     recapture_requested = Signal()
     retry_requested = Signal(str, str)  # engine, preset
@@ -400,15 +500,20 @@ class MainWindow(QWidget):
             b.setCheckable(True)
             b.setChecked(on)
             b.toggled.connect(self._display_toggled)
-        self.status_label = QLabel()
+        self.status_label = _StatusLabel()
         self.status_label.setStyleSheet("color: #8a8f99; font-size: 12px;")
         # what your OCR data is made of, always shown ("RavenOCR v2 + own data")
-        self.data_label = ElideLabel()
-        self.data_label.setStyleSheet("color: #7f9cc4; font-size: 12px;")
+        # what the data is made of, as two labelled values: OCR data in the blue of
+        # re-reading the Japanese, Translations in the pink of the translation buttons
+        self.ocr_chip = ValueChip("OCR data", BUTTON_COLORS["capture"], "OCR")
+        self.tl_chip = ValueChip("Translations", BUTTON_COLORS["translate"], "TL")
         top = QHBoxLayout()
         top.addWidget(self.speaker_label)
         top.addSpacing(8)
-        top.addWidget(self.data_label, 1)
+        top.addWidget(self.ocr_chip)
+        top.addSpacing(10)
+        top.addWidget(self.tl_chip)
+        top.addStretch(1)
         top.addWidget(self.status_label)
         self.undo_btn = QPushButton("Undo Fix")
         self.undo_btn.setToolTip("Show the text as OCR read it, without your earlier fixes "
@@ -922,10 +1027,12 @@ class MainWindow(QWidget):
         self.favorite_btn.setText("★ Favorite" if checked else "☆ Favorite")
         self.favorite_toggled.emit(checked)
 
-    def set_data_label(self, text: str, details: str = "") -> None:
-        """The "OCR data: …" line (shown with or without text in the window)."""
-        self.data_label.set_full_text(text)
-        self.data_label.setToolTip(details)
+    def set_data_labels(self, ocr: str, ocr_details: str, translations: str,
+                        tl_details: str) -> None:
+        """What the OCR data and the translation data are made of ("own data",
+        "KaiOCR v4 (partial) + own data", "none"), each with its hover details."""
+        self.ocr_chip.set_value(ocr, ocr_details)
+        self.tl_chip.set_value(translations, tl_details)
 
     def set_corrections(self, count: int, redo: bool = False) -> None:
         """Undo Fix while the text has `count` > 0 of your earlier fixes; Redo Fix (instead)
@@ -1063,6 +1170,8 @@ class MainWindow(QWidget):
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
+        for chip in (self.ocr_chip, self.tl_chip):  # narrow: "OCR" / "TL"
+            chip.set_short(self.width() < 620)
         self._fit_bottom_bar()
         self._geometry_timer.start()
 

@@ -281,7 +281,7 @@ def test_manage_delete_correction_typed_shows_deepl(h, typed_confirm):
     m.delete_btn.click()
     assert h.lens.tl_records.all() == []
     assert h.w.english == DEEPL and h.lens._tl_kind == "deepl"  # the window follows
-    assert "Translations: none" in h.w.data_label.full_text()
+    assert h.w.tl_chip.full_text() == "none"
 
 
 def test_manage_delete_keeps_favorites(h, monkeypatch, typed_confirm):

@@ -284,10 +284,10 @@ def test_imported_fix_then_deleted(h, tmp_path):
     apply_import(store, review_import(store, read_pack(tmp_path / "KaiOCR-v1.zip")))
     h.lens._on_history_changed()
     assert recapture(h, "crop1") == (SPK, FIX)  # the pack's fix is used
-    assert "KaiOCR v1" in h.w.data_label.full_text()
+    assert "KaiOCR v1" in h.w.ocr_chip.full_text()
     h.manage_delete(sid)
     assert recapture(h, "crop2") == (SPK, OCR)
-    assert "KaiOCR" not in h.w.data_label.full_text()
+    assert "KaiOCR" not in h.w.ocr_chip.full_text()
 
 
 def test_editing_an_imported_fix_makes_it_yours(h, tmp_path):
