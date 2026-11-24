@@ -110,7 +110,7 @@ def settle(h):
 def edit_tl(h, english=None, name="keep", cancel=False, esc=False):
     """Edit translation -> type -> Save Edit / Cancel / Esc (real buttons and keys)."""
     h.w.edit_tl_btn.click()
-    assert h.w.stack.currentWidget() is h.w.edit_page
+    assert h.w.tl_stack.currentWidget() is h.w.edit_page  # in the translation area
     if english is not None:
         h.w.editor.setPlainText(english)
     if name != "keep":
@@ -505,6 +505,7 @@ def test_old_good_translation_counts_as_deepl_only(tmp_path, deepl, monkeypatch)
 
 def test_ocr_undo_redo_fix_with_corrected_translations(tmp_path, deepl, monkeypatch):
     with make(tmp_path, deepl) as h:
+        h.lens.settings.translation.show_japanese = True  # the Japanese section on screen
         corrected(h)  # OCR text: corrected translation MINE
         answer(monkeypatch, keep="deepl")
         deepl.english = "DEEPL-FOR-FIX"

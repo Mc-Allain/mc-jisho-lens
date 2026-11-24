@@ -85,6 +85,8 @@ class WindowSettings:
     # sizes in pixels; empty = the default split)
     answer_split: list[int] = field(default_factory=list)
     translation_split: list[int] = field(default_factory=list)
+    # the Japanese / translation divider in the text window (dragged sizes; empty = even)
+    text_split: list[int] = field(default_factory=list)
 
 
 @dataclass

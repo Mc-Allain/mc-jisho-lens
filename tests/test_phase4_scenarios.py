@@ -404,7 +404,7 @@ def _bottom_controls_rects(w):
     from PySide6.QtCore import QPoint, QRect
 
     rects = []
-    for bar in (w.actions_bar, w.ocr_bar):
+    for bar in (w.ja_bar, w.tl_bar, w.actions_bar, w.ocr_bar):
         for c in bar.findChildren(QWidget):
             if c.isVisibleTo(w) and isinstance(c, (QPushButton, QComboBox)):
                 rects.append((c, QRect(c.mapTo(w, QPoint(0, 0)), c.size())))

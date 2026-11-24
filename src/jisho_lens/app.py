@@ -228,6 +228,8 @@ class JishoLens:
             w.text_edited.connect(self._on_text_edited)
             w.display_changed.connect(self._on_display_changed)
             w.restore_geometry(self.settings.window.geometry)
+            w.restore_split(self.settings.window.text_split)
+            w.split_changed.connect(self._save_split)
             w.set_engine_preset(self.settings.ocr.engine, self.settings.ocr.preset)
             w.recapture_requested.connect(self.start_capture)
             w.retry_requested.connect(self._retry)
@@ -1104,6 +1106,7 @@ class JishoLens:
         new.window.show_romaji = old.window.show_romaji
         new.window.answer_split = old.window.answer_split  # dragged while Settings was open
         new.window.translation_split = old.window.translation_split
+        new.window.text_split = old.window.text_split
         self.settings = new
         if new.capture.hotkey != old.capture.hotkey or not self.hotkey_ok:
             self.hotkey_ok, message = self.hotkeys.register(new.capture.hotkey)
@@ -1132,6 +1135,10 @@ class JishoLens:
         self.settings.save()
         self._update_tray_tooltip()
         self._update_data_label()
+
+    def _save_split(self, sizes: list[int]) -> None:
+        self.settings.window.text_split = [int(s) for s in sizes]
+        self.settings.save()
 
     def _save_geometry(self, geometry: list[int]) -> None:
         self.settings.window.geometry = geometry

@@ -230,6 +230,7 @@ def test_edit_while_translating_asks(tmp_path, monkeypatch):
 
 def test_undo_redo_fix_and_save_undo(tmp_path, deepl, monkeypatch):
     with make(tmp_path, deepl) as h:
+        h.lens.settings.translation.show_japanese = True  # the Japanese section on screen
         answer(monkeypatch, yes=True)
         h.capture("c1", SPK, OCR)
         settle(h)
@@ -328,20 +329,12 @@ def test_settings_auto_off_disables_show_japanese_and_cache_clear(tmp_path, deep
         assert h.lens.translation.cached("\n".join(OCR)) is None
 
 
-def test_empty_translation_group_leaves_no_double_divider(tmp_path, deepl):
-    def groups_shown(h):
-        return [g for g in h.w.actions_flow._shown()]
-
-    def translation_shown(h):
-        return any(any(getattr(i, "widget", lambda: None)() is h.w.translate_btn
-                       or getattr(i, "widget", lambda: None)() is h.w.edit_tl_btn
-                       for i in g["items"]) for g in groups_shown(h))
-
+def test_translation_section_only_with_something_to_show(tmp_path, deepl):
     with make(tmp_path, deepl) as h:
-        h.pump()  # no text yet: every translation button is hidden
-        assert not translation_shown(h) and len(groups_shown(h)) == 1  # Japanese only
+        h.pump()  # no text yet: no translation section
+        assert h.w.tl_section.isHidden() and not h.w.ja_section.isHidden()
         h.capture("c1", SPK, OCR)
-        settle(h)  # translated: Translate hidden, Edit translation and ✓ shown
+        settle(h)  # translated: Translate hidden, Edit translation and the check shown
+        assert not h.w.tl_section.isHidden() and not h.w.tl_frame.isHidden()
         assert h.w.translate_btn.isHidden() and not h.w.edit_tl_btn.isHidden()
-        assert translation_shown(h)
 

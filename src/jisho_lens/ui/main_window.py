@@ -6,6 +6,8 @@ furigana sits over kanji, and a romaji line can be shown under each line.
 
 from __future__ import annotations
 
+from html import escape as html_escape
+
 from PySide6.QtCore import QEvent, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QCloseEvent,
@@ -26,7 +28,9 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSizePolicy,
+    QSplitter,
     QStackedWidget,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
     QWidgetItem,
@@ -356,6 +360,7 @@ class MainWindow(QWidget):
     geometry_changed = Signal(list)
     display_changed = Signal(bool, bool)  # furigana, romaji
     translate_requested = Signal()  # Translate / Add DeepL key / Translate again
+    split_changed = Signal(list)  # the Japanese / translation divider was dragged
     translation_edited = Signal(str, object)  # English, the speaker's English name (None)
     translation_confirm_requested = Signal()  # ✓ Good translation / Save Undo
     translation_undo_requested = Signal()  # show DeepL's translation instead of your fix
@@ -445,6 +450,18 @@ class MainWindow(QWidget):
         self.stack = QStackedWidget()
         self.stack.addWidget(self.view)
         self.stack.addWidget(self.edit_page)
+        self._editing: str | None = None  # "ja" / "en" while an edit is open
+        # the translation: its own scrollable area
+        self.tl_view = QTextBrowser()
+        self.tl_view.setOpenLinks(False)
+        self.tl_view.setFrameShape(QFrame.Shape.NoFrame)
+        self.tl_view.setStyleSheet(f"QTextBrowser {{ background: {PAGE_BACKGROUND}; "
+                                   "color: #e9e4d8; padding: 6px 10px; }")
+        self.tl_stack = QStackedWidget()  # the translation, or its editor while editing
+        self.tl_stack.addWidget(self.tl_view)
+        self.tl_note = QLabel()  # "Translating…", or why there is no translation
+        self.tl_note.setWordWrap(True)
+        self.tl_note.setStyleSheet("color: #8a8f99; font-size: 13px;")
 
         self.recapture_btn = QPushButton("Re-capture")
         self.edit_btn = QPushButton("Edit")
@@ -534,16 +551,23 @@ class MainWindow(QWidget):
         # groups by what they act on: the Japanese text | its translation; then the
         # general ones | reading the capture again (OCR). Each has a small caption, so the
         # two Undo Fix / Redo Fix / Cancel can't be mixed up.
-        self.actions_flow = GroupFlow([
+        self.ja_bar = QWidget()
+        self.ja_flow = GroupFlow([
             ("caption:Japanese", self.edit_btn, self.cancel_edit_btn, self.undo_btn,
-             self.redo_btn, self.confirm_btn, self.copy_btn),
+             self.redo_btn, self.confirm_btn, self.copy_btn)])
+        self.ja_bar.setLayout(self.ja_flow)
+        self.tl_bar = QWidget()
+        self.tl_flow = GroupFlow([
             ("caption:Translation", self.translate_btn, self.edit_tl_btn, self.tl_cancel_btn,
              self.tl_undo_btn, self.tl_redo_btn, self.tl_confirm_btn, self.tl_copy_btn)])
+        self.tl_bar.setLayout(self.tl_flow)
+        # at the bottom of the window: the general ones | reading the capture again
+        self.actions_flow = GroupFlow([
+            ("caption:General", self.recapture_btn, self.favorite_btn, self.history_btn,
+             self.settings_btn)])
         self.actions_bar.setLayout(self.actions_flow)
         self.ocr_bar = QWidget()
         self.ocr_flow = GroupFlow([
-            ("caption:General", self.recapture_btn, self.favorite_btn, self.history_btn,
-             self.settings_btn),
             ("caption:Reading", engine_label, self.engine_box, "gap", preset_label,
              self.preset_box, self.retry_btn)])
         self.ocr_bar.setLayout(self.ocr_flow)
@@ -551,7 +575,8 @@ class MainWindow(QWidget):
         self._fit_timer.setSingleShot(True)
         self._fit_timer.setInterval(0)
         self._fit_timer.timeout.connect(self._fit_bottom_bar)
-        self.actions_flow.changed = self.ocr_flow.changed = self._fit_timer.start
+        for flow in (self.ja_flow, self.tl_flow, self.actions_flow, self.ocr_flow):
+            flow.changed = self._fit_timer.start
         self.bottom = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         self.bottom.addWidget(self.actions_bar, 1)
         self.bottom.addWidget(self.ocr_bar)
@@ -559,7 +584,7 @@ class MainWindow(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(8, 6, 8, 8)
         layout.addLayout(top)
-        layout.addWidget(self.stack, 1)
+        layout.addWidget(self._build_sections(), 1)
         layout.addLayout(self.bottom)
         roles = {
             "capture": (self.recapture_btn, self.retry_btn), "edit": (self.edit_btn,),
@@ -605,6 +630,105 @@ class MainWindow(QWidget):
         self._geometry_timer.timeout.connect(self._emit_geometry)
         self._excluded = False
         self.show_message("Press the capture hotkey and select Japanese text.")
+
+    # ---------- the two sections ----------
+    def _build_sections(self) -> QSplitter:
+        """The Japanese (framed, scrollable; its buttons below) over the translation
+        (framed, scrollable; its buttons below), with a draggable divider between them."""
+        from jisho_lens.ui.split_editor import SCROLL_FRAME
+
+        self.ja_frame = QFrame()
+        self.ja_frame.setObjectName("jaframe")
+        self.ja_frame.setStyleSheet(f"QFrame#jaframe {{ {SCROLL_FRAME} }}")
+        frame_box = QVBoxLayout(self.ja_frame)
+        frame_box.setContentsMargins(1, 1, 1, 1)
+        frame_box.addWidget(self.stack)
+        self.ja_section = QWidget()
+        ja = QVBoxLayout(self.ja_section)
+        ja.setContentsMargins(0, 0, 0, 0)
+        ja.setSpacing(4)
+        ja.addWidget(self.ja_frame, 1)
+        ja.addWidget(self.ja_bar)
+        self.tl_frame = QFrame()
+        self.tl_frame.setObjectName("tlframe")
+        self.tl_frame.setStyleSheet(f"QFrame#tlframe {{ {SCROLL_FRAME} }}")
+        tl_box = QVBoxLayout(self.tl_frame)
+        tl_box.setContentsMargins(1, 1, 1, 1)
+        tl_box.addWidget(self.tl_stack)
+        self.tl_section = QWidget()
+        tl = QVBoxLayout(self.tl_section)
+        tl.setContentsMargins(0, 0, 0, 0)
+        tl.setSpacing(4)
+        tl.addWidget(self.tl_frame, 1)
+        tl.addWidget(self.tl_note)
+        tl.addWidget(self.tl_bar)
+        self.split = QSplitter(Qt.Orientation.Vertical)
+        self.split.setChildrenCollapsible(False)
+        self.split.setHandleWidth(9)
+        self.split.setStyleSheet("QSplitter::handle { background: #3a3f4a; margin: 3px 0; } "
+                                 "QSplitter::handle:hover { background: #5b8fd8; }")
+        self.split.addWidget(self.ja_section)
+        self.split.addWidget(self.tl_section)
+        self.split.handle(1).setToolTip("Drag to give the Japanese or the translation more room")
+        self._split_timer = QTimer(self)  # saved once the dragging pauses
+        self._split_timer.setSingleShot(True)
+        self._split_timer.setInterval(400)
+        self._split_timer.timeout.connect(self._split_dragged)
+        self._split_wanted: list[int] | None = None  # applied when both sections show
+        self._both_shown = False
+        self.split.splitterMoved.connect(lambda _pos, _i: self._split_timer.start())
+        return self.split
+
+    def restore_split(self, sizes: list[int]) -> None:
+        """The divider where it was left (sizes saved by the app). Applied now if both
+        sections show, otherwise as soon as they do (a hidden section has no size)."""
+        if (isinstance(sizes, list) and len(sizes) == 2
+                and all(isinstance(s, int) and 0 < s < 10000 for s in sizes)):
+            self._split_wanted = list(sizes)
+            if self._both_shown:
+                self.split.setSizes(self._split_wanted)
+
+    def _split_dragged(self) -> None:
+        self._split_wanted = self.split.sizes()
+        self.split_changed.emit(self._split_wanted)
+
+    def _update_sections(self) -> None:
+        """Each section shows only when it has something to show, with its own buttons:
+        the Japanese unless auto translate hides it (or the translation is being edited);
+        the translation when there is one, a note or a Translate button (not while the
+        Japanese is being edited). Without a translation the section shrinks to its note
+        and buttons."""
+        has_text = bool(self._lines) and self._message is None
+        editing = self._editing
+        show_ja = editing != "en" and not (self.japanese_hidden and editing is None)
+        has_tl = self._english is not None or editing == "en"
+        tl_buttons = any(self._tl_want.values()) if hasattr(self, "_tl_want") else False
+        show_tl = editing != "ja" and has_text and (has_tl or bool(self._english_note)
+                                                    or tl_buttons)
+        self.ja_section.setVisible(show_ja)
+        self.tl_section.setVisible(show_tl)
+        both = show_ja and show_tl and has_tl
+        if both and not self._both_shown and self._split_wanted:
+            # both back on screen: the divider where you left it
+            QTimer.singleShot(0, lambda: self._split_wanted and self._both_shown
+                              and self.split.setSizes(self._split_wanted))
+        self._both_shown = both
+        self.tl_frame.setVisible(has_tl)
+        self.tl_note.setVisible(not has_tl and bool(self._english_note))
+        self.tl_note.setText(self._english_note)
+        # no translation: only the note and buttons, the divider can't stretch it
+        self.tl_section.setMaximumHeight(16777215 if has_tl else
+                                         self.tl_section.sizeHint().height())
+
+    # ---------- the translation ----------
+    def _render_english(self) -> None:
+        """The translation, with its mark ("Corrected translation") above it."""
+        body = html_escape(self._english or "").replace("\n", "<br>")
+        mark = (f"<div style='color:#e07bb0; font-size:12px'>{html_escape(self._english_mark)}"
+                "</div>" if self._english_mark else "")
+        size = max(12, int(self._font_size * 0.8))
+        self.tl_view.setHtml(f"<div style='font-family:\"Segoe UI\"; font-size:{size}px'>"
+                             f"{mark}{body}</div>")
 
     # ---------- content ----------
     def set_engine_preset(self, engine: str, preset: str) -> None:
@@ -665,7 +789,8 @@ class MainWindow(QWidget):
         self._en_speaker = en_speaker
         self._english_mark = mark if english else ""
         self._show_speaker()
-        self._render()
+        self._render_english()
+        self._update_sections()
 
     def _show_speaker(self) -> None:
         ja, en = self._speaker or "", self._en_speaker or ""
@@ -703,8 +828,7 @@ class MainWindow(QWidget):
         Not editing: the buttons the app wants."""
         if not hasattr(self, "_ja_want"):
             return  # still being built
-        editing = self.stack.currentWidget() is self.edit_page
-        target = self._edit_target if editing else None
+        target = self._editing
         groups = (("ja", self.edit_btn, self.cancel_edit_btn, self._ja_want),
                   ("en", self.edit_tl_btn, self.tl_cancel_btn, self._tl_want))
         for name, edit, cancel, wants in groups:
@@ -716,6 +840,7 @@ class MainWindow(QWidget):
             cancel.setVisible(target == name)
             if name == "ja":
                 edit.setVisible(target in (None, "ja"))
+        self._update_sections()
 
     @property
     def english(self) -> str | None:
@@ -745,15 +870,14 @@ class MainWindow(QWidget):
             html = page_for_message("No Japanese text found. Try Retry with another engine or "
                                     "preset, or Edit.", self._font_size)
         elif not self._tokens:
-            html = page_for_plain(self._lines, self._font_size, self._english,
-                                  self._english_note, self.japanese_hidden,
-                                  self._english_mark)
+            html = page_for_plain(self._lines, self._font_size)
         else:
             html = page_for_tokens(self._tokens, self._font_size,
                                    self.furigana_btn.isChecked(), self.romaji_btn.isChecked(),
-                                   self._dictionary, self._english, self._english_note,
-                                   self.japanese_hidden, self._english_mark)
+                                   self._dictionary)
         self.view.setHtml(html)
+        self._render_english()
+        self._update_sections()
 
     def _display_toggled(self) -> None:
         furi, rom = self.furigana_btn.isChecked(), self.romaji_btn.isChecked()
@@ -828,7 +952,7 @@ class MainWindow(QWidget):
         """Edit (the Japanese) or Edit translation (the English): the same edit page."""
         if not isinstance(target, str):  # clicked(bool)
             target = "ja"
-        if self.stack.currentWidget() is self.edit_page:
+        if self._editing is not None:
             self._leave_edit_mode(save=True)
             return
         self._edit_target = target
@@ -845,7 +969,12 @@ class MainWindow(QWidget):
             self.speaker_edit.setPlaceholderText(
                 f"{self._speaker} in English" if self._speaker else "No speaker")
             self.speaker_edit.setEnabled(bool(self._speaker))
-        self.stack.setCurrentWidget(self.edit_page)
+        # the editor opens where the text is: the Japanese area or the translation area
+        home = self.stack if target == "ja" else self.tl_stack
+        if self.edit_page.parentWidget() is not home:
+            home.addWidget(self.edit_page)
+        home.setCurrentWidget(self.edit_page)
+        self._editing = target
         button.setText("Save Edit")
         button.setToolTip("Save the edited " + ("text" if target == "ja" else "translation"))
         self._set_active(button, True)
@@ -855,9 +984,13 @@ class MainWindow(QWidget):
         self.editor.setFocus()
 
     def _leave_edit_mode(self, save: bool) -> None:
-        if self.stack.currentWidget() is not self.edit_page:
+        if self._editing is None:
             return
+        self._editing = None
+        if self.edit_page.parentWidget() is not self.stack:
+            self.stack.addWidget(self.edit_page)  # back home (out of the translation area)
         self.stack.setCurrentWidget(self.view)
+        self.tl_stack.setCurrentWidget(self.tl_view)
         self.edit_btn.setText("Edit")
         self.edit_btn.setToolTip("")
         self._set_active(self.edit_btn, False)
@@ -940,8 +1073,9 @@ class MainWindow(QWidget):
         # each bar reserves the height of its rows (the window layout doesn't ask the flows
         # for height-for-width, so wrapped rows would otherwise overlap)
         width = room if direction == QBoxLayout.Direction.TopToBottom else 10**6
-        for bar, flow in ((self.actions_bar, self.actions_flow), (self.ocr_bar, self.ocr_flow)):
-            height = flow.heightForWidth(width)
+        for bar, flow in ((self.actions_bar, self.actions_flow), (self.ocr_bar, self.ocr_flow),
+                          (self.ja_bar, self.ja_flow), (self.tl_bar, self.tl_flow)):
+            height = flow.heightForWidth(room if bar in (self.ja_bar, self.tl_bar) else width)
             if bar.minimumHeight() != height:
                 bar.setMinimumHeight(height)
         # the window can't get shorter than its buttons need (plus some text area): on a
@@ -950,7 +1084,7 @@ class MainWindow(QWidget):
         bottom = (sum(bars) + self.bottom.spacing()
                   if direction == QBoxLayout.Direction.TopToBottom else max(bars))
         layout = self.layout()
-        text_area = max(60, self.stack.currentWidget().minimumSizeHint().height())
+        text_area = max(60, self.split.minimumSizeHint().height())
         need = (m.top() + m.bottom() + self._top_bar_height() + text_area + bottom
                 + 2 * layout.spacing())
         if self.minimumHeight() != max(170, need):
