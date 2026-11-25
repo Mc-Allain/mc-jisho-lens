@@ -4,6 +4,8 @@ Add to glossary… in the text window adds a term of the text on screen."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
@@ -25,7 +27,11 @@ from PySide6.QtWidgets import (
 )
 
 from jisho_lens.core.translation.terms import Term, TermStore, clean
-from jisho_lens.ui.pack_review import CategoryBox
+from jisho_lens.ui.pack_review import CategoryBox, plain_tooltip
+
+PACK_FILTER = "Glossary pack (*.zip)"
+HEADERS = {3: "Japanese term", 4: "Before (yours)", 5: "After (theirs)"}
+EXPORT_HEADERS = {3: "Japanese term", 4: "Japanese term", 5: "English"}
 
 NO_CATEGORY = "No category"
 ALL = "\x00all"
@@ -104,7 +110,10 @@ class GlossaryDialog(QDialog):
         super().__init__(parent)
         self.store = store
         self.setWindowTitle("Glossary")
-        self.resize(640, 560)
+        self.resize(720, 600)
+        self.using = QLabel()  # what your glossary is made of
+        self.using.setStyleSheet("color: #a9cfff;")
+        self.using.setWordWrap(True)
 
         cats_caption = QLabel("Use terms from (higher in the list wins when the same "
                               "Japanese term is in two categories):")
@@ -134,8 +143,8 @@ class GlossaryDialog(QDialog):
         bar.addWidget(self.search, 1)
         bar.addWidget(self.filter)
 
-        self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["Japanese", "English", "Category"])
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["Japanese", "English", "Category", "Source"])
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -150,6 +159,13 @@ class GlossaryDialog(QDialog):
         self.edit_btn = QPushButton("Edit…")
         self.delete_btn = QPushButton("Delete")
         close = QPushButton("Close")
+        # sharing, like OCR data packs: each has a review window before anything changes
+        self.export_btn = QPushButton("Export pack…")
+        self.import_btn = QPushButton("Import pack…")
+        self.merge_btn = QPushButton("Merge packs…")
+        self.export_btn.clicked.connect(lambda _checked=False: self._export())
+        self.import_btn.clicked.connect(lambda _checked=False: self._import())
+        self.merge_btn.clicked.connect(lambda _checked=False: self._merge())
         self.add_btn.clicked.connect(lambda _checked=False: self._add())
         self.edit_btn.clicked.connect(lambda _checked=False: self._edit())
         self.delete_btn.clicked.connect(lambda _checked=False: self._delete())
@@ -159,13 +175,19 @@ class GlossaryDialog(QDialog):
             buttons.addWidget(b)
         buttons.addStretch(1)
         buttons.addWidget(close)
+        pack_buttons = QHBoxLayout()
+        for b in (self.export_btn, self.import_btn, self.merge_btn):
+            pack_buttons.addWidget(b)
+        pack_buttons.addStretch(1)
 
         layout = QVBoxLayout(self)
+        layout.addWidget(self.using)
         layout.addWidget(cats_caption)
         layout.addLayout(cat_row)
         layout.addLayout(bar)
         layout.addWidget(self.table, 1)
         layout.addWidget(self.note)
+        layout.addLayout(pack_buttons)
         layout.addLayout(buttons)
         self.reload()
 
@@ -201,7 +223,8 @@ class GlossaryDialog(QDialog):
         self.table.setRowCount(len(self.terms))
         for i, t in enumerate(self.terms):
             unused = not on.get(t.category, True) or t.key in overridden
-            for col, text in enumerate((t.ja, t.en, category_label(t.category))):
+            for col, text in enumerate((t.ja, t.en, category_label(t.category),
+                                        t.source_label)):
                 item = QTableWidgetItem(text)
                 item.setData(Qt.ItemDataRole.UserRole, i)
                 if unused:
@@ -210,6 +233,12 @@ class GlossaryDialog(QDialog):
                         "Not used: its category is off" if not on.get(t.category, True)
                         else "Not used: a higher-ranked category has this Japanese term")
                 self.table.setItem(i, col, item)
+        label, _uses, _own = self.store.using()
+        self.using.setText(f"<b>Using:</b> {label}")
+        self.using.setToolTip(plain_tooltip("Imported glossary packs, and your own terms. "
+                                            "(partial): some of a pack's terms were left "
+                                            "out, changed or deleted."))
+        self.export_btn.setEnabled(bool(self.terms))
         used = len(self.store.active())
         self.note.setText(f"{len(self.terms)} term{'s' if len(self.terms) != 1 else ''}, "
                           f"{used} used. Grey: not used (category off, or the same term in a "
@@ -290,3 +319,158 @@ class GlossaryDialog(QDialog):
         for t in sel:
             self.store.remove(t.ja, t.category)
         self._done()
+
+    # ---------- packs (export, import, merge)
+    def _pack_name(self, title: str) -> str:
+        from PySide6.QtWidgets import QInputDialog
+
+        from jisho_lens.core.ocr_data.provenance import clean_name
+
+        name, ok = QInputDialog.getText(
+            self, title, "Your glossary pack name (identifies your packs; each release adds "
+            "a version):", text=self.store.provenance.last_name())
+        return clean_name(name) if ok else ""
+
+    def _save_path(self, name: str, version: int) -> str:
+        from jisho_lens.core.ocr_data.provenance import file_name
+        from jisho_lens.ui.file_dialogs import downloads_dir, save_file
+
+        return save_file(self, f"Save glossary pack {name} v{version}",
+                         str(downloads_dir() / file_name(name, version)), PACK_FILTER)
+
+    def _export(self) -> None:
+        from jisho_lens.core.translation import glossary_packs as gp
+        from jisho_lens.ui.pack_review import PackReviewDialog
+
+        rows = gp.review_export(self.store)
+        if not rows:
+            return
+        review = PackReviewDialog(rows, "export", title="Review glossary export",
+                                  show_images=False, headers=EXPORT_HEADERS,
+                                  cell_html=_term_cells, parent=self)
+        if review.exec() != QDialog.DialogCode.Accepted:
+            return
+        name = self._pack_name("Export glossary")
+        if not name:
+            return
+        version, changes, unchanged = gp.release_preview(
+            self.store, name, [r.sample for r in rows if r.include])
+        if unchanged:
+            QMessageBox.information(self, "Export glossary", f"No changes since {name} "
+                                    f"v{version}: it is saved again as v{version}.")
+        out = self._save_path(name, version)
+        if not out:
+            return
+        try:
+            n = gp.apply_export(self.store, rows, Path(out), name)
+        except gp.PackError as exc:
+            QMessageBox.warning(self, "Export glossary", f"Not exported: {exc}")
+            return
+        QMessageBox.information(self, "Export glossary",
+                                f"Exported {name} v{version}: {n} terms saved to\n{out}")
+        self._done()
+
+    def _import(self) -> None:
+        from jisho_lens.core.ocr_data.packs import KEEP_MINE, USE_THEIRS
+        from jisho_lens.core.translation import glossary_packs as gp
+        from jisho_lens.ui.file_dialogs import downloads_dir, open_file
+        from jisho_lens.ui.pack_review import PackReviewDialog
+
+        path = open_file(self, "Import a glossary pack", str(downloads_dir()), PACK_FILTER)
+        if not path:
+            return
+        try:
+            pack = gp.read_glossary_pack(Path(path))
+        except gp.PackError as exc:
+            QMessageBox.warning(self, "Import glossary", f"Not imported: {exc}")
+            return
+        rows = gp.review_import(self.store, pack)
+        if not rows:
+            QMessageBox.information(self, "Import glossary", "The pack has no terms.")
+            return
+        review = PackReviewDialog(
+            rows, "import", title=f"Review glossary import — {pack.label}",
+            show_images=False, learn_option=False, packs=[pack], headers=HEADERS,
+            import_choices=[("Keep mine", KEEP_MINE), ("Use theirs", USE_THEIRS)],
+            parent=self)
+        if review.exec() != QDialog.DialogCode.Accepted:
+            return
+        result = gp.apply_import(self.store, rows)
+        QMessageBox.information(self, "Import glossary",
+                                f"{result.added} added, {result.replaced} replaced with "
+                                f"theirs, {result.kept_mine} kept yours, {result.skipped} "
+                                "left out.")
+        self._done()
+
+    def _merge(self) -> None:
+        from jisho_lens.core.translation import glossary_packs as gp
+        from jisho_lens.ui.file_dialogs import downloads_dir, open_files
+        from jisho_lens.ui.merge_list import MergeListDialog
+
+        paths = open_files(self, "Choose glossary packs to merge", str(downloads_dir()),
+                           PACK_FILTER)
+        if not paths:
+            return
+        dlg = MergeListDialog(self, reader=gp.read_glossary_pack, file_filter=PACK_FILTER,
+                              count_header="Terms")
+        dlg.setWindowTitle("Merge glossary packs")
+        dlg.add_paths(paths)
+        self._merge_list = dlg
+        try:
+            while dlg.exec() == QDialog.DialogCode.Accepted:
+                if self._merge_packs(list(dlg.packs), dlg):
+                    return
+        finally:
+            self._merge_list = None
+            dlg.deleteLater()
+
+    def _merge_packs(self, packs: list, merge_list) -> bool:
+        """Review, name and save the merge. False when cancelled (back to the list)."""
+        from jisho_lens.core.ocr_data.packs import merge_sources, order_packs
+        from jisho_lens.core.translation import glossary_packs as gp
+        from jisho_lens.ui.pack_review import PackReviewDialog
+
+        packs = order_packs(packs)
+        rows = gp.review_merge(packs)
+        if not rows:
+            QMessageBox.information(self, "Merge glossary", "The packs have no terms.")
+            return False
+        made: list = []
+        review = PackReviewDialog(
+            rows, "merge", title="Review glossary merge", packs=packs, show_images=False,
+            headers={3: "Japanese term", 4: "First pack", 5: "Other packs"},
+            preview=lambda: ("", merge_sources(made[0].rows if made else rows)),
+            rebuild=gp.review_merge,
+            add_packs=lambda parent: merge_list.pick_more(parent, parent.packs), parent=self)
+        made.append(review)
+        accepted = review.exec() == QDialog.DialogCode.Accepted
+        merge_list.set_packs(review.packs)
+        rows = review.rows
+        if not accepted:
+            return False
+        name = self._pack_name("Merge glossary")
+        if not name:
+            return False
+        version, _changes, unchanged = gp.merge_release_preview(self.store, name, rows)
+        if unchanged:
+            QMessageBox.information(self, "Merge glossary", f"No changes since {name} "
+                                    f"v{version}: it is saved again as v{version}.")
+        out = self._save_path(name, version)
+        if not out:
+            return False
+        try:
+            n = gp.apply_merge(self.store, rows, Path(out), name)
+        except gp.PackError as exc:
+            QMessageBox.warning(self, "Merge glossary", f"Not merged: {exc}")
+            return False
+        QMessageBox.information(self, "Merge glossary",
+                                f"Merged {name} v{version}: {n} terms saved to\n{out}")
+        self._done()
+        return True
+
+
+def _term_cells(row) -> tuple[str, str]:
+    """Export review: the Japanese term and its English, one cell each."""
+    import html
+
+    return html.escape(row.sample.ja), html.escape(row.sample.en)

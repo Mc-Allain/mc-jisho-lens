@@ -33,8 +33,13 @@ def _key(pack: Pack) -> str:
 
 
 class MergeListDialog(QDialog):
-    def __init__(self, parent: QWidget | None = None, folder: str | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, folder: str | None = None,
+                 reader=read_pack, file_filter: str = PACK_FILTER,
+                 count_header: str = "Samples fixed with Edit") -> None:
+        """`reader` / `file_filter`: the kind of pack (OCR data packs by default; glossary
+        packs use their own)."""
         super().__init__(parent)
+        self._reader, self._filter = reader, file_filter
         self.setWindowTitle("Merge packs")
         self.resize(720, 360)
         self.packs: list[Pack] = []
@@ -44,7 +49,7 @@ class MergeListDialog(QDialog):
         intro.setWordWrap(True)
         layout.addWidget(intro)
         self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(["Pack", "Samples fixed with Edit", "File"])
+        self.table.setHorizontalHeaderLabels(["Pack", count_header, "File"])
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -96,7 +101,7 @@ class MergeListDialog(QDialog):
     # ---- adding
     def choose(self) -> int:
         """Add: a file dialog (several files at once); returns how many were added."""
-        paths = file_dialogs.open_files(self, "Add packs to merge", self.folder, PACK_FILTER)
+        paths = file_dialogs.open_files(self, "Add packs to merge", self.folder, self._filter)
         return self.add_paths(paths)
 
     def add_paths(self, paths: list[str]) -> int:
@@ -114,7 +119,7 @@ class MergeListDialog(QDialog):
         keys = {_key(p) for p in current}
         for path in paths:
             try:
-                pack = read_pack(Path(path))
+                pack = self._reader(Path(path))
             except PackError as exc:
                 bad.append(f"{Path(path).name} ({exc})")
                 continue
@@ -134,7 +139,8 @@ class MergeListDialog(QDialog):
 
     def pick_more(self, parent: QWidget, current: list[Pack]) -> tuple[list[Pack], str]:
         """Add packs… in the merge review: a file dialog over the review window."""
-        paths = file_dialogs.open_files(parent, "Add packs to merge", self.folder, PACK_FILTER)
+        paths = file_dialogs.open_files(parent, "Add packs to merge", self.folder,
+                                        self._filter)
         return self.read_new(paths, current)
 
     def set_packs(self, packs: list[Pack]) -> None:

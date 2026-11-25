@@ -249,11 +249,13 @@ class PackReviewDialog(QDialog):
                  skipped: int = 0, space: tuple[float, int] | None = None,
                  show_images: bool = True, learn_option: bool = True, packs=None,
                  preview=None, extra=None, on_change=None, rebuild=None, add_packs=None,
+                 headers: dict | None = None, cell_html=None, import_choices=None,
                  parent=None) -> None:
         """Merge: `rebuild(packs) -> rows` lets packs be removed here (and `add_packs(parent)
         -> packs to add` added); the rows update at once, keeping the choices made."""
         super().__init__(parent)
         self._rebuild, self._add_packs = rebuild, add_packs
+        self._cell_html, self._import_choices = cell_html, import_choices
         self.rows, self.mode = rows, mode
         self._space = space  # (MB used now, limit MB) for the footer
         self._preview = preview  # () -> ("Using:" now, after) — kept up to date
@@ -333,12 +335,13 @@ class PackReviewDialog(QDialog):
 
         self.table = QTableWidget(len(rows), 10)
         self.table.setHorizontalHeaderLabels(
-            ["Include", "Picture", "Status", "OCR read",
-             {"import": "Before (yours)", "merge": "Before (first pack)",
-              "export": "OCR read"}[mode],
-             {"import": "After (theirs)", "merge": "After (other packs)",
-              "export": "Your fix"}[mode],
-             "Choice", "From", "Category", "Source pack"])
+            [(headers or {}).get(col, default) for col, default in enumerate([
+                "Include", "Picture", "Status", "OCR read",
+                {"import": "Before (yours)", "merge": "Before (first pack)",
+                 "export": "OCR read"}[mode],
+                {"import": "After (theirs)", "merge": "After (other packs)",
+                 "export": "Your fix"}[mode],
+                "Choice", "From", "Category", "Source pack"])])
         self.table.setItemDelegate(_HtmlDelegate(self.table))
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -612,7 +615,9 @@ class PackReviewDialog(QDialog):
                                  f"{html.escape(a.pack)}</span>")
                 after_item.setData(_HTML, "<br>".join(parts))
             elif self.mode == "export":
-                before, after = sample_html(row.sample)  # name + dialogue, one cell each
+                # name + dialogue, one cell each (or the caller's cells, e.g. glossary terms)
+                before, after = (self._cell_html or sample_html)(
+                    row if self._cell_html else row.sample)
                 before_item.setData(_HTML, before)
                 after_item.setData(_HTML, after)
             else:
@@ -645,8 +650,9 @@ class PackReviewDialog(QDialog):
     def _choice_box(self, row: ReviewRow) -> QComboBox:
         box = QComboBox()
         if self.mode == "import":
-            options = [("Keep mine", KEEP_MINE), ("Use theirs", USE_THEIRS),
-                       ("Keep as alternative", KEEP_ALTERNATIVE)]
+            options = self._import_choices or [
+                ("Keep mine", KEEP_MINE), ("Use theirs", USE_THEIRS),
+                ("Keep as alternative", KEEP_ALTERNATIVE)]
         else:
             options = [("Keep all (first as the answer)", ALL_ANSWERS)]
             options += [(f"Use {a.pack}", i) for i, a in enumerate(row.answers)]

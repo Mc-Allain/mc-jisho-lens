@@ -192,7 +192,8 @@ class JishoLens:
         from jisho_lens.core.translation.terms import TermStore
 
         self.translation = TranslationService(default_store(), DeepLCache(max_mb=tr.cache_mb),
-                                              tr.target, terms=TermStore())
+                                              tr.target,
+                                              terms=TermStore(contributor=self.ocr_data.contributor))
         self.translation.finished.connect(self._on_translated)
         # your corrected translations and ✓ ones (separate from OCR data)
         from jisho_lens.core.translation import TranslationStore

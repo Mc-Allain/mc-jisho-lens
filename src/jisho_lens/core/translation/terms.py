@@ -50,17 +50,40 @@ class Term:
     en: str
     category: str = ""
     created: str = ""
+    contributor: str = ""  # anonymous ID of who added it ("" = unknown)
+    source_pack: str = ""  # the glossary pack it came from ("" = your own)
+    source_pack_id: str = ""
 
     @property
     def key(self) -> tuple[str, str]:
         return (self.category, self.ja)
 
+    @property
+    def id(self) -> str:
+        """Stable ID in packs and import records: category and Japanese term."""
+        return term_id(self.category, self.ja)
+
+    @property
+    def source_label(self) -> str:
+        return self.source_pack if self.source_pack_id else "own data"
+
+
+def term_id(category: str, ja: str) -> str:
+    return f"{category}\x1f{ja}"
+
 
 class TermStore:
-    def __init__(self, folder: Path | None = None, starter: bool = True) -> None:
-        """`starter`: add the starting list once (tests turn it off)."""
+    def __init__(self, folder: Path | None = None, starter: bool = True,
+                 contributor=None) -> None:
+        """`starter`: add the starting list once (tests turn it off). `contributor`: () ->
+        the anonymous ID of this copy of the app (shared with OCR and translation data)."""
+        from jisho_lens.core.ocr_data.provenance import Provenance
+
         self.folder = Path(folder) if folder is not None else default_folder()
         self._use_starter = starter
+        self.contributor = contributor or (lambda: "")
+        # your glossary pack names and versions, and the glossary packs you imported
+        self.provenance = Provenance(self.folder / "glossary-packs")
         self.path = self.folder / "terms.json"
         self._lock = threading.Lock()
         self._terms: dict[tuple[str, str], Term] | None = None
@@ -80,7 +103,11 @@ class TermStore:
                     ja, en = clean(str(d.get("ja", ""))), clean(str(d.get("en", "")))
                     cat = clean_category(str(d.get("category", "")))  # older: none
                     if ja and en:
-                        self._terms[(cat, ja)] = Term(ja, en, cat, str(d.get("created", "")))
+                        self._terms[(cat, ja)] = Term(
+                            ja, en, cat, str(d.get("created", "")),
+                            str(d.get("contributor", ""))[:32],
+                            str(d.get("source_pack", ""))[:100],
+                            str(d.get("source_pack_id", ""))[:64])
                 for c in (data.get("categories") or []):
                     if isinstance(c, dict) and isinstance(c.get("name"), str):
                         name = clean_category(c["name"])
@@ -182,7 +209,9 @@ class TermStore:
         self.folder.mkdir(parents=True, exist_ok=True)
         data = {"format": FORMAT,
                 "terms": [{"ja": t.ja, "en": t.en, "category": t.category,
-                           "created": t.created} for t in self._load().values()],
+                           "created": t.created, "contributor": t.contributor,
+                           "source_pack": t.source_pack, "source_pack_id": t.source_pack_id}
+                          for t in self._load().values()],
                 "categories": self._categories,
                 "glossary": self._glossary,
                 "starter": self._starter}
@@ -190,16 +219,22 @@ class TermStore:
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
         tmp.replace(self.path)
 
-    def add(self, ja: str, en: str, category: str = "") -> Term:
-        """Add a term, or change the English of the same term in that category."""
+    def add(self, ja: str, en: str, category: str = "", source: tuple[str, str] = ("", ""),
+            contributor: str | None = None) -> Term:
+        """Add a term, or change the English of the same term in that category. A term you
+        add or change is your own (`source` = (pack label, pack id) for imported ones)."""
         ja, en, category = clean(ja), clean(en), clean_category(category)
         if not ja or not en:
             raise ValueError("a term needs its Japanese and its English")
+        mine = contributor is None
+        if mine:
+            contributor = self.contributor()
         with self._lock:
             terms = self._load()
             old = terms.get((category, ja))
             terms[(category, ja)] = Term(ja, en, category, old.created if old else
-                                         time.strftime("%Y-%m-%dT%H:%M:%S"))
+                                         time.strftime("%Y-%m-%dT%H:%M:%S"),
+                                         contributor or "", source[0], source[1])
             self._add_missing_categories()
             self._save()
             return terms[(category, ja)]
@@ -213,6 +248,18 @@ class TermStore:
         except ValueError:
             self.add(old.ja, old.en, old.category)  # nothing lost on a bad edit
             raise
+
+    def by_id(self) -> dict[str, Term]:
+        return {t.id: t for t in self.all()}
+
+    def using(self) -> tuple[str, list, bool]:
+        """('KaiGL v2 (partial) + own data', pack uses, own terms?) like OCR data's."""
+        from jisho_lens.core.ocr_data.provenance import using_label
+
+        terms = self.by_id()
+        uses = self.provenance.uses(terms)
+        own = any(not t.source_pack_id for t in terms.values())
+        return using_label(uses, own), uses, own
 
     def remove(self, ja: str, category: str | None = None) -> bool:
         """Delete a term (in `category`, or in every category)."""
