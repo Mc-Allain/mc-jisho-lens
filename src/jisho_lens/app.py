@@ -189,8 +189,10 @@ class JishoLens:
         from jisho_lens.core.translation import DeepLCache, TranslationService, default_store
 
         tr = self.settings.translation
+        from jisho_lens.core.translation.terms import TermStore
+
         self.translation = TranslationService(default_store(), DeepLCache(max_mb=tr.cache_mb),
-                                              tr.target)
+                                              tr.target, terms=TermStore())
         self.translation.finished.connect(self._on_translated)
         # your corrected translations and ✓ ones (separate from OCR data)
         from jisho_lens.core.translation import TranslationStore
@@ -247,6 +249,7 @@ class JishoLens:
             w.translation_confirm_requested.connect(self._on_translation_confirm)
             w.translation_undo_requested.connect(self._undo_translation)
             w.translation_redo_requested.connect(self._redo_translation)
+            w.term_requested.connect(self._add_to_glossary)
             w.geometry_changed.connect(self._save_geometry)
             self._window = w
             self._update_data_label()
@@ -1389,6 +1392,26 @@ class JishoLens:
         if record is not None and record.deepl:
             return record.deepl
         return self.translation.cached(text) if text and text.strip() else None
+
+    def _add_to_glossary(self) -> None:
+        """Add to glossary…: a term of the text on screen (text selected in the Japanese /
+        translation areas is filled in; the category you used last is suggested)."""
+        from jisho_lens.ui.terms_dialog import TermForm
+
+        text = self.window.text()
+        if not text.strip():
+            return
+        w = self.window
+        form = TermForm(self.translation.terms, ja=w.view.selectedText(),
+                        en=w.tl_view.textCursor().selectedText(),
+                        category=getattr(self, "_last_term_category", ""),
+                        japanese_text=text, parent=w)
+        if form.exec() != QDialog.DialogCode.Accepted:
+            return
+        ja, en, category = form.values()
+        self.translation.terms.add(ja, en, category)
+        self._last_term_category = category
+        w.status_label.setText(f"Added to glossary: {ja} → {en}")
 
     def _update_translate_button(self) -> None:
         if self._window is None:

@@ -30,9 +30,13 @@ class TranslationService(QObject):
     finished = Signal(object)  # TranslationOutcome
 
     def __init__(self, key_store, cache: DeepLCache, target: str = "EN-US",
-                 http=None) -> None:
+                 http=None, terms=None) -> None:
+        """`terms`: your remembered term fixes (TermStore), sent to DeepL as a glossary."""
         super().__init__()
         self.keys, self.cache, self.target = key_store, cache, target
+        self.terms = terms
+        self._glossary_lock = threading.Lock()
+        self._glossary_refused = ""  # terms DeepL refused: not tried again until they change
         self._http = http  # tests replace DeepL's HTTP
         self._job = 0
         self._lock = threading.Lock()
@@ -52,8 +56,14 @@ class TranslationService(QObject):
         return DeepLProvider(self.key() if key is None else key, self.target, self._http)
 
     # ---- translating
+    def cache_target(self) -> str:
+        """The cache keeps translations per set of terms: after a term changes, texts are
+        translated again (with the new terms) instead of showing the old translation."""
+        terms_hash = self.terms.entries_hash() if self.terms is not None else ""
+        return f"{self.target}|terms:{terms_hash}" if terms_hash else self.target
+
     def cached(self, text: str) -> str | None:
-        return self.cache.get(text, self.target)
+        return self.cache.get(text, self.cache_target())
 
     def request(self, text: str) -> int:
         """Translate `text`: from the cache at once (still through `finished`), otherwise
@@ -74,9 +84,35 @@ class TranslationService(QObject):
                          name=f"translate-{job}").start()
         return job
 
+    def _glossary_id(self, provider) -> str | None:
+        """DeepL's glossary for your current terms: uploaded again when they changed (the
+        old one is deleted). None without terms, or if DeepL refused it (then the text is
+        translated without it)."""
+        if self.terms is None:
+            return None
+        with self._glossary_lock:
+            wanted = self.terms.entries_hash()
+            current = self.terms.glossary()
+            if current.get("hash") == wanted and (current.get("id") or not wanted):
+                return current.get("id") or None
+            if wanted and wanted == self._glossary_refused:
+                return None
+            try:
+                if current.get("id"):
+                    provider.delete_glossary(current["id"])
+                gid = provider.create_glossary(self.terms.entries()) if wanted else ""
+            except TranslationError as exc:
+                log.warning("DeepL glossary not updated (%s); translating without it", exc)
+                self._glossary_refused = wanted
+                return None
+            self.terms.set_glossary(gid, wanted)
+            return gid or None
+
     def _run(self, job: int, text: str, key: str) -> None:
         try:
-            english = self.provider(key).translate(text)
+            provider = self.provider(key)
+            target = self.cache_target()
+            english = provider.translate(text, self._glossary_id(provider))
         except TranslationError as exc:
             self.finished.emit(TranslationOutcome(job, text, None, exc))
             return
@@ -86,7 +122,7 @@ class TranslationService(QObject):
                 "failed", str(exc))))
             return
         try:
-            self.cache.put(text, english, self.target)
+            self.cache.put(text, english, target)
         except OSError as exc:
             log.warning("saving to the DeepL cache failed: %s", exc)
         self.finished.emit(TranslationOutcome(job, text, english))

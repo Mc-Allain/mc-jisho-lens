@@ -70,7 +70,8 @@ class DeepLProvider:
     def base_url(self) -> str:
         return FREE_URL if is_free_key(self.key) else PRO_URL
 
-    def _call(self, method: str, path: str, payload: dict | None = None) -> dict:
+    def _call(self, method: str, path: str, payload: dict | None = None,
+              ok=(200,)) -> dict:
         if not self.key:
             raise TranslationError(NO_KEY)
         headers = {"Authorization": f"DeepL-Auth-Key {self.key}",
@@ -83,9 +84,11 @@ class DeepLProvider:
             status, raw = self._http(method, self.base_url + path, headers, body)
         except OSError as exc:  # no network, DNS, timeout, TLS
             raise TranslationError(OFFLINE, str(exc)) from exc
-        if status != 200:
+        if status not in ok:
             log.info("DeepL %s %s -> %s", method, path, status)
             raise _error_for(status)
+        if not raw.strip():
+            return {}  # e.g. 204 after deleting a glossary
         try:
             data = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, ValueError) as exc:
@@ -94,17 +97,33 @@ class DeepLProvider:
             raise TranslationError(FAILED, "DeepL's answer couldn't be read")
         return data
 
-    def translate(self, text: str) -> str:
+    def translate(self, text: str, glossary_id: str | None = None) -> str:
+        """`glossary_id`: your remembered terms (DeepL then uses your English for them)."""
         if not text.strip():
             return ""
-        data = self._call("POST", "/v2/translate", {
-            "text": [text], "source_lang": "JA", "target_lang": self.target,
-            "preserve_formatting": True})
+        payload = {"text": [text], "source_lang": "JA", "target_lang": self.target,
+                   "preserve_formatting": True}
+        if glossary_id:
+            payload["glossary_id"] = glossary_id
+        data = self._call("POST", "/v2/translate", payload)
         items = data.get("translations")
         if not (isinstance(items, list) and items and isinstance(items[0], dict)
                 and isinstance(items[0].get("text"), str)):
             raise TranslationError(FAILED, "DeepL's answer had no translation")
         return items[0]["text"]
+
+    def create_glossary(self, entries: str) -> str:
+        """Upload your remembered terms ("Japanese<TAB>English" lines); returns its id."""
+        data = self._call("POST", "/v2/glossaries", {
+            "name": "mc-jisho-lens terms", "source_lang": "ja", "target_lang": "en",
+            "entries": entries, "entries_format": "tsv"}, ok=(200, 201))
+        gid = data.get("glossary_id")
+        if not isinstance(gid, str) or not gid:
+            raise TranslationError(FAILED, "DeepL didn't return a glossary")
+        return gid
+
+    def delete_glossary(self, glossary_id: str) -> None:
+        self._call("DELETE", f"/v2/glossaries/{glossary_id}", ok=(200, 204, 404))
 
     def usage(self) -> tuple[int, int]:
         """(characters used, limit) this billing period; checks the key."""

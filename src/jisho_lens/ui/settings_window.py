@@ -173,6 +173,11 @@ class SettingsWindow(QDialog):
                                       "touched)")
         self.tl_delete_btn.clicked.connect(lambda _checked=False: self._delete_translations())
         self.tl_delete_btn.setEnabled(tl_records is not None)
+        self.terms_btn = QPushButton("Glossary…")
+        self.terms_btn.setToolTip("Terms DeepL translates your way (キボ → Kibo), by category")
+        self.terms_btn.clicked.connect(lambda _checked=False: self._open_terms())
+        self.terms_btn.setEnabled(translation is not None
+                                  and getattr(translation, "terms", None) is not None)
         self.cache_clear_btn = QPushButton("Clear cache")
         self.cache_clear_btn.clicked.connect(lambda _checked=False: self._clear_cache())
         self.cache_note = QLabel()
@@ -230,6 +235,7 @@ class SettingsWindow(QDialog):
         cache_row.addWidget(self.cache_note, 1)
         form.addRow("DeepL cache", cache_row)
         tl_row = QHBoxLayout()
+        tl_row.addWidget(self.terms_btn)
         tl_row.addWidget(self.tl_delete_btn)
         tl_row.addStretch(1)
         form.addRow("Translation data", tl_row)
@@ -405,6 +411,11 @@ class SettingsWindow(QDialog):
         if ok:
             store.delete_all(keep, keep_names)
             self.data_changed.emit()
+
+    def _open_terms(self) -> None:
+        from jisho_lens.ui.terms_dialog import GlossaryDialog
+
+        GlossaryDialog(self._translation.terms, self).exec()
 
     def _clear_cache(self) -> None:
         if QMessageBox.question(self, "DeepL cache", "Clear the DeepL cache? Texts are asked "

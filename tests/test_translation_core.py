@@ -37,7 +37,20 @@ class FakeDeepL:
         if url.endswith("/v2/usage"):
             return self.status, json.dumps({"character_count": 1200,
                                             "character_limit": 500000}).encode()
+        if "/v2/glossaries" in url:  # remembered terms
+            status = getattr(self, "glossary_status", 201 if method == "POST" else 204)
+            if status not in (200, 201):
+                return status, b""
+            self.glossaries = getattr(self, "glossaries", 0) + 1
+            return status, json.dumps({"glossary_id": f"g{self.glossaries}"}).encode()
         return self.status, json.dumps({"translations": [{"text": self.english}]}).encode()
+
+    def glossary_calls(self):
+        return [(m, url.rsplit("/v2/", 1)[1], body) for m, url, _h, body in self.calls
+                if "/v2/glossaries" in url]
+
+    def translate_calls(self):
+        return [body for m, url, _h, body in self.calls if url.endswith("/v2/translate")]
 
 
 KEY_FREE = "00000000-0000-0000-0000-000000000000:fx"
