@@ -97,6 +97,10 @@ class AppHarness:
         from jisho_lens.core.translation import MemoryKeyStore
 
         self._real_store = tr.default_store
+        import jisho_lens.core.translation.terms as terms_mod
+
+        self._starter_list = terms_mod.STARTER
+        terms_mod.STARTER = []  # tests start with an empty glossary
         tr.default_store = lambda: MemoryKeyStore(self.key)
         self.lens = appmod.JishoLens(self.qapp)
         self.lens.translation._http = self.deepl
@@ -112,6 +116,9 @@ class AppHarness:
         import jisho_lens.core.translation as tr
 
         tr.default_store = self._real_store
+        import jisho_lens.core.translation.terms as terms_mod
+
+        terms_mod.STARTER = self._starter_list
         for window in (self.lens._history_window, getattr(self.lens, "_data_manager", None)):
             if window is not None:
                 window.close()

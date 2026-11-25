@@ -30,7 +30,7 @@ MINE = "Let's stop by Kibo's house!"
 
 # ---------- the store
 def test_add_replace_remove_and_entries(tmp_path):
-    s = TermStore(tmp_path)
+    s = TermStore(tmp_path, starter=False)
     assert s.entries() == "" and s.entries_hash() == ""
     s.add(" キボ ", "Kibo", "Azur Promilia JP")
     s.add("アニマ", "Anima\tX")  # a tab can't be in a glossary entry; no category
@@ -38,7 +38,7 @@ def test_add_replace_remove_and_entries(tmp_path):
     first = s.entries_hash()
     s.add("キボ", "Kibou", "Azur Promilia JP")  # same term and category: the English changes
     assert s.entries_hash() != first and len(s.all()) == 2
-    assert TermStore(tmp_path).entries() == s.entries()  # kept on disk
+    assert TermStore(tmp_path, starter=False).entries() == s.entries()  # kept on disk
     assert s.remove("アニマ") and not s.remove("アニマ")
     with pytest.raises(ValueError):
         s.add("  ", "Kibo")
@@ -46,14 +46,14 @@ def test_add_replace_remove_and_entries(tmp_path):
 
 
 def test_terms_are_independent_of_corrections(tmp_path):
-    s = TermStore(tmp_path)
+    s = TermStore(tmp_path, starter=False)
     s.add("キボ", "Kibo")
     assert not hasattr(s, "prune")  # nothing removes a term but you
-    assert TermStore(tmp_path).entries() == "キボ\tKibo"
+    assert TermStore(tmp_path, starter=False).entries() == "キボ\tKibo"
 
 
 def test_categories_on_off_and_ranking(tmp_path):
-    s = TermStore(tmp_path)
+    s = TermStore(tmp_path, starter=False)
     s.add("キボ", "Kibo", "Azur Promilia JP")
     s.add("キボ", "Hope", "Other game")
     s.add("アニマ", "Anima", "Other game")
@@ -64,12 +64,12 @@ def test_categories_on_off_and_ranking(tmp_path):
     assert s.entries() == "アニマ\tAnima\nキボ\tHope"
     s.set_on("Other game", False)  # its terms aren't used at all
     assert s.entries() == "キボ\tKibo" and s.overridden() == set()
-    again = TermStore(tmp_path)  # ranking and on/off are kept
+    again = TermStore(tmp_path, starter=False)  # ranking and on/off are kept
     assert again.categories() == [("Other game", False), ("Azur Promilia JP", True)]
 
 
 def test_emptied_category_keeps_its_place(tmp_path):
-    s = TermStore(tmp_path)
+    s = TermStore(tmp_path, starter=False)
     s.add("キボ", "Kibo", "A")
     s.add("アニマ", "Anima", "B")
     s.set_on("A", False)
@@ -80,7 +80,7 @@ def test_emptied_category_keeps_its_place(tmp_path):
 
 
 def test_update_a_term(tmp_path):
-    s = TermStore(tmp_path)
+    s = TermStore(tmp_path, starter=False)
     term = s.add("キボ", "Kibo", "A")
     s.update(term, "キボウ", "Kibou", "B")
     assert [(t.ja, t.en, t.category) for t in s.all()] == [("キボウ", "Kibou", "B")]
@@ -94,17 +94,17 @@ def test_older_file_terms_get_no_category(tmp_path):
 
     (tmp_path / "terms.json").write_text(json.dumps({"format": 1, "terms": [
         {"ja": "キボ", "en": "Kibo", "records": ["x"]}]}), encoding="utf-8")
-    s = TermStore(tmp_path)
+    s = TermStore(tmp_path, starter=False)
     assert [(t.ja, t.category) for t in s.all()] == [("キボ", "")]
     assert s.categories() == [("", True)] and s.entries() == "キボ\tKibo"
 
 
 def test_damaged_file_starts_empty(tmp_path):
     (tmp_path / "terms.json").write_text("{nope", encoding="utf-8")
-    s = TermStore(tmp_path)
+    s = TermStore(tmp_path, starter=False)
     assert s.all() == []
     s.add("キボ", "Kibo")
-    assert TermStore(tmp_path).entries() == "キボ\tKibo"
+    assert TermStore(tmp_path, starter=False).entries() == "キボ\tKibo"
 
 
 # ---------- DeepL's glossary
@@ -130,7 +130,7 @@ def qapp():
 
 
 def service(tmp_path, http):
-    terms = TermStore(tmp_path / "terms")
+    terms = TermStore(tmp_path / "terms", starter=False)
     s = TranslationService(MemoryKeyStore(KEY_FREE), DeepLCache(tmp_path / "cache"),
                            http=http, terms=terms)
     out = []
@@ -388,3 +388,29 @@ def test_settings_search_and_filter(h, monkeypatch):
         assert shown == ["キボ"]
 
     glossary(h, monkeypatch, steps)
+
+
+# ---------- the starting list (Azur Promilia JP)
+def test_starting_list_added_once(tmp_path):
+    from jisho_lens.core.translation.terms import STARTER, STARTER_CATEGORY
+
+    s = TermStore(tmp_path)
+    got = {(t.ja, t.en) for t in s.all() if t.category == STARTER_CATEGORY}
+    assert got == set(STARTER) and ("キボ", "Kibo") in got
+    assert s.categories() == [(STARTER_CATEGORY, True)]
+    s.remove("キボ", STARTER_CATEGORY)  # deleted: it doesn't come back
+    again = TermStore(tmp_path)
+    assert all(t.ja != "キボ" for t in again.all())
+
+
+def test_starting_list_keeps_your_english(tmp_path):
+    from jisho_lens.core.translation.terms import STARTER_CATEGORY
+
+    s = TermStore(tmp_path, starter=False)
+    s.add("キボ", "Kibou", STARTER_CATEGORY)
+    s.add("アニマ", "Anima")
+    again = TermStore(tmp_path)  # the list arrives with an update of the app
+    terms = {(t.ja, t.category): t.en for t in again.all()}
+    assert terms[("キボ", STARTER_CATEGORY)] == "Kibou"  # yours stays
+    assert terms[("プロミリア", STARTER_CATEGORY)] == "Promilia"
+    assert terms[("アニマ", "")] == "Anima"

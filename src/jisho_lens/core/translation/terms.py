@@ -21,6 +21,17 @@ log = logging.getLogger(__name__)
 FORMAT = 2
 MAX_TERM = 100  # characters
 
+# The starting list: added once to a glossary (deleted terms don't come back; a term you
+# already have in that category keeps your English). Only names whose official English is
+# confirmed (2026-11: Azur Promilia's English beta is in 2027; most terms aren't announced).
+STARTER_CATEGORY = "Azur Promilia JP"
+STARTER_VERSION = 1
+STARTER = [
+    ("アズールプロミリア", "Azur Promilia"),  # the game's title
+    ("プロミリア", "Promilia"),  # its world
+    ("キボ", "Kibo"),  # the creature companions (Manjuu's "Kibo Safari")
+]
+
 
 def clean(term: str) -> str:
     """One line, single spaces; glossary entries can't hold tabs or line breaks."""
@@ -46,13 +57,16 @@ class Term:
 
 
 class TermStore:
-    def __init__(self, folder: Path | None = None) -> None:
+    def __init__(self, folder: Path | None = None, starter: bool = True) -> None:
+        """`starter`: add the starting list once (tests turn it off)."""
         self.folder = Path(folder) if folder is not None else default_folder()
+        self._use_starter = starter
         self.path = self.folder / "terms.json"
         self._lock = threading.Lock()
         self._terms: dict[tuple[str, str], Term] | None = None
         self._categories: list[dict] = []  # ranked: [{"name": "", "on": True}, ...]
         self._glossary: dict = {}  # {"id": DeepL's glossary id, "hash": of its entries}
+        self._starter = 0  # which starting list was added
 
     # ---- reading
     def _load(self) -> dict[tuple[str, str], Term]:
@@ -73,6 +87,8 @@ class TermStore:
                         if all(x["name"] != name for x in self._categories):
                             self._categories.append({"name": name,
                                                      "on": bool(c.get("on", True))})
+                if isinstance(data.get("starter"), int):
+                    self._starter = data["starter"]
                 g = data.get("glossary")
                 if isinstance(g, dict) and isinstance(g.get("id"), str):
                     self._glossary = {"id": g["id"], "hash": str(g.get("hash", ""))}
@@ -80,8 +96,23 @@ class TermStore:
                 pass
             except (OSError, ValueError, AttributeError) as exc:
                 log.warning("glossary unreadable (%s); starting empty", exc)
+            self._add_starter()
             self._add_missing_categories()
         return self._terms
+
+    def _add_starter(self) -> None:
+        """Add the starting list once (see STARTER)."""
+        if not self._use_starter or self._starter >= STARTER_VERSION:
+            return
+        now = time.strftime("%Y-%m-%dT%H:%M:%S")
+        for ja, en in STARTER:
+            self._terms.setdefault((STARTER_CATEGORY, ja), Term(ja, en, STARTER_CATEGORY, now))
+        self._starter = STARTER_VERSION
+        self._add_missing_categories()
+        try:
+            self._save()
+        except OSError as exc:
+            log.warning("saving the glossary failed: %s", exc)
 
     def _add_missing_categories(self) -> None:
         """Every category in use has a place in the ranking (new ones last, on)."""
@@ -153,7 +184,8 @@ class TermStore:
                 "terms": [{"ja": t.ja, "en": t.en, "category": t.category,
                            "created": t.created} for t in self._load().values()],
                 "categories": self._categories,
-                "glossary": self._glossary}
+                "glossary": self._glossary,
+                "starter": self._starter}
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
         tmp.replace(self.path)
