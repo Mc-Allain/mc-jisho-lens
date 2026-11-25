@@ -111,9 +111,10 @@ With no UniDic installed there is no word splitting: the window shows plain OCR 
 **Main window**
 - Always on top, resizable, remembers position and size. Shown without stealing focus from the game when a capture finishes; focus moves only when the user clicks it.
 - Shows the latest capture only (earlier captures live in History).
-- Toggles: furigana, romaji line, English.
-- Buttons: Translate, Edit, Re-capture, Copy, History.
-- Rendered in a Qt WebEngine view (HTML/CSS/JS) for ruby text and clickable spans; the HTML side talks to Python through Qt WebChannel.
+- Two sections with a draggable divider (remembered): the **Japanese** (framed, scrollable, clickable words, furigana / romaji toggles in the top bar) with its buttons below (Edit, Cancel, Undo Fix, Redo Fix, ✓ Correct, Copy) and **OCR DATA** at the right of that row; the **translation** (framed, scrollable) with its buttons below (Translate, Edit translation, Cancel, Undo Fix, Redo Fix, ✓ Good translation, Copy) and **TRANSLATIONS** at the right. General buttons (Re-capture, Favorite, History, Settings) and reading options (OCR engine, image filter, Retry) at the bottom.
+- A section shows only when it has something to show; editing happens in place and shows only that section's Save Edit and Cancel.
+- The Japanese is rendered in a Qt WebEngine view (HTML/CSS/JS) for ruby text and clickable spans; the HTML side talks to Python through Qt WebChannel. The translation is a plain text area.
+- Every window opens inside the screen (shrunk or moved if needed); one scrollbar design throughout the app.
 
 **History**
 - Separate screen listing past captures: thumbnail, date, Japanese text, translation if any.
@@ -166,7 +167,8 @@ With no UniDic installed there is no word splitting: the window shows plain OCR 
   - **Remembered term fixes**: a term fixed in a translation (e.g. キボ → Kibo) can be remembered and sent to DeepL as a glossary for other texts; kept only while a corrected translation still has it.
   - History shows each capture's translation, a filter **Corrected translation**, and keeps all captures of a text in step; favorites protect their corrected translation from deletion.
   - **Manage translation data** lists every record (DeepL → corrected with differences highlighted, source pack, category, In History): filter, edit (Prev/Next), label or remove a category, delete. Deleting corrected translations asks you to type **delete**.
-  - The text window shows what the data is made of: **Translations: KaiTL v3 (partial) + own data**.
+  - The text window shows what the data is made of at the right of the translation buttons: **TRANSLATIONS** [KaiTL v3 (partial) + own data] (OCR DATA likewise at the right of the Japanese buttons).
+  - Manage translation data shows the corrected Japanese with the changes from what OCR first read highlighted (red removed, green added); a record keeps that original reading and the original DeepL translation it was corrected from (local only, not in packs), so a correction kept after editing the Japanese stays a correction of the real original.
   - **Editing the Japanese** (Edit, Save Undo, Manage OCR data) updates the OCR data record in place. If the new text already has a corrected translation, it is shown. Otherwise the app asks: with a corrected translation of the old text, keep it for the new text or ask DeepL; with only DeepL's, whether DeepL should translate the corrected Japanese (No: the translation is removed from the window). Nothing is saved for the new text unless you choose it; the old text keeps its corrected translation, if it had one. The English speaker name is kept when the Japanese name is fixed, unless the new name has its own.
 - **Translation packs**: exported, imported and merged like OCR data packs (`.zip` with `manifest.json` + `translations.json`, no images; only corrected translations, never the DeepL cache). Each export or merge is a release with a name, a version that goes up only when the contents changed, a history log and categories. Import, merge and export open a review window first (before / after with differences highlighted; status New / Different translation / Same / Removed in vN; include or exclude each row; Keep mine / Use theirs / Keep as alternative); nothing changes until you confirm, and an imported translation never replaces yours unless you choose it. Merging starts from a **Merge packs** list (Add / Remove / Merge / Cancel); the merge review shows how many records each pack brings (none: red, left out of the history log), merges versions of one pack newest first, and lets you add or remove packs with the rows updating at once.
 - Built on a **translation provider interface** so other providers can be added later.
