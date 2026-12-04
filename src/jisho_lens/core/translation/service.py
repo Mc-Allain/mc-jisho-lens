@@ -65,13 +65,14 @@ class TranslationService(QObject):
     def cached(self, text: str) -> str | None:
         return self.cache.get(text, self.cache_target())
 
-    def request(self, text: str) -> int:
+    def request(self, text: str, fresh: bool = False) -> int:
         """Translate `text`: from the cache at once (still through `finished`), otherwise
-        DeepL in the background. Returns the job id."""
+        DeepL in the background; `fresh` (Retranslate) always asks DeepL and updates the
+        cache. Returns the job id."""
         with self._lock:
             self._job += 1
             job = self._job
-        hit = self.cached(text)
+        hit = None if fresh else self.cached(text)
         if hit is not None:
             outcome = TranslationOutcome(job, text, hit, cached=True)
             self.finished.emit(outcome)

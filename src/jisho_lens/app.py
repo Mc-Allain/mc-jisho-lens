@@ -251,6 +251,7 @@ class JishoLens:
             w.translation_undo_requested.connect(self._undo_translation)
             w.translation_redo_requested.connect(self._redo_translation)
             w.term_requested.connect(self._add_to_glossary)
+            w.retranslate_requested.connect(self._retranslate)
             w.geometry_changed.connect(self._save_geometry)
             self._window = w
             self._update_data_label()
@@ -1180,14 +1181,30 @@ class JishoLens:
             return True
         return False
 
-    def _request_translation(self) -> None:
+    def _request_translation(self, fresh: bool = False) -> None:
         text = self.window.text()
         if not text.strip():
             return
         self._translation_failed = False
         self.window.set_translation(None, "Translating…")
-        self._translation_job = self.translation.request(text)
+        self._translation_job = self.translation.request(text, fresh=fresh)
         self._update_translate_button()
+
+    def _retranslate(self) -> None:
+        """Retranslate: ask DeepL again (not the cache), with the current glossary. Your own
+        translation (corrected or ✓) stays: DeepL's new one is shown like Undo Fix (Redo Fix
+        brings yours back, Save Undo keeps the new one)."""
+        from jisho_lens.core.translation import REASONS
+
+        if not self.window.text().strip():
+            return
+        if not self.translation.has_key():
+            self.window.set_translation(None, REASONS["no_key"])
+            self._update_translate_button()
+            return
+        if self._tl_kind in ("edited", "confirmed") or self._tl_undone:
+            self._tl_undone = True  # yours is kept; the new one is only shown
+        self._request_translation(fresh=True)
 
     def _on_translated(self, outcome) -> None:
         from jisho_lens.core.translation import text_key

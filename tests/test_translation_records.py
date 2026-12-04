@@ -556,3 +556,71 @@ def test_translation_buttons_never_overlap(tmp_path, deepl, state, width):
             assert h.w.rect().contains(ra), (a.text(), width, state)
             for b, rb in rects[i + 1:]:
                 assert not ra.intersects(rb), (a.text(), b.text(), width, state)
+
+
+# ---------- Retranslate
+def test_retranslate_asks_deepl_again_not_the_cache(tmp_path, deepl):
+    with make(tmp_path, deepl) as h:
+        assert h.w.tl_retranslate_btn.isHidden()  # nothing translated yet
+        h.capture("c1", SPK, OCR)
+        settle(h)
+        assert not h.w.tl_retranslate_btn.isHidden()
+        calls = len(deepl.translate_calls())
+        deepl.english = "Let's visit the chief's house!"
+        h.w.tl_retranslate_btn.click()
+        settle(h)
+        assert len(deepl.translate_calls()) == calls + 1
+        assert tl(h)[:3] == ("Let's visit the chief's house!", "deepl", "")
+        h.capture("c2", SPK, OCR)  # the cache now has the new one
+        assert h.w.english == "Let's visit the chief's house!"
+        assert len(deepl.translate_calls()) == calls + 1
+
+
+def test_retranslate_keeps_your_correction(tmp_path, deepl):
+    with make(tmp_path, deepl) as h:
+        corrected(h)
+        deepl.english = "New DeepL."
+        h.w.tl_retranslate_btn.click()
+        settle(h)
+        english, kind, mark, ok_text, ok_on, undo, redo = tl(h)
+        assert (english, ok_text, ok_on, undo, redo) == ("New DeepL.", "Save Undo", True,
+                                                         False, True)
+        assert "Redo Fix" in mark
+        assert h.lens.tl_records.get(OCR[0]).en == MINE  # nothing saved by looking
+        h.w.tl_redo_btn.click()
+        assert tl(h)[:2] == (MINE, "edited")
+        h.w.tl_retranslate_btn.click()
+        settle(h)
+        h.w.tl_confirm_btn.click()  # Save Undo keeps the new one
+        h.pump()
+        rec = h.lens.tl_records.get(OCR[0])
+        assert rec.en == "New DeepL." and not rec.is_fix
+
+
+def test_retranslate_hidden_while_editing_and_without_key(tmp_path, deepl):
+    with make(tmp_path, deepl) as h:
+        h.capture("c1", SPK, OCR)
+        settle(h)
+        h.w.edit_tl_btn.click()
+        h.pump()
+        assert h.w.tl_retranslate_btn.isHidden()
+        h.w.tl_cancel_btn.click()
+        h.pump()
+        assert not h.w.tl_retranslate_btn.isHidden()
+        h.lens.translation.keys.delete()
+        calls = len(deepl.translate_calls())
+        h.w.tl_retranslate_btn.click()
+        h.pump()
+        assert h.w.english is None and len(deepl.translate_calls()) == calls
+        assert "key" in h.w._english_note.lower()
+
+
+def test_retranslate_failure_shows_the_reason(tmp_path, deepl):
+    with make(tmp_path, deepl) as h:
+        h.capture("c1", SPK, OCR)
+        settle(h)
+        deepl.error = OSError("offline")
+        h.w.tl_retranslate_btn.click()
+        settle(h)
+        assert h.w.english is None and "No connection" in h.w._english_note
+        assert not h.w.translate_btn.isHidden()  # Translate again

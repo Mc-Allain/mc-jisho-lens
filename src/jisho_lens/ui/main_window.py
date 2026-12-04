@@ -486,6 +486,7 @@ class MainWindow(QWidget):
     translate_requested = Signal()  # Translate / Add DeepL key / Translate again
     split_changed = Signal(list)  # the Japanese / translation divider was dragged
     term_requested = Signal()  # Add to glossary… (a term of the text on screen)
+    retranslate_requested = Signal()  # Retranslate: ask DeepL again for this text
     translation_edited = Signal(str, object)  # English, the speaker's English name (None)
     translation_confirm_requested = Signal()  # ✓ Good translation / Save Undo
     translation_undo_requested = Signal()  # show DeepL's translation instead of your fix
@@ -662,6 +663,11 @@ class MainWindow(QWidget):
         self.tl_confirm_btn = QPushButton("✓ Good translation")
         self.tl_confirm_btn.clicked.connect(
             lambda _checked=False: self.translation_confirm_requested.emit())
+        self.tl_retranslate_btn = QPushButton("Retranslate")
+        self.tl_retranslate_btn.setToolTip("Ask DeepL again for this text (with your current "
+                                           "glossary); your own translation is kept")
+        self.tl_retranslate_btn.clicked.connect(
+            lambda _checked=False: self.retranslate_requested.emit())
         self.tl_term_btn = QPushButton("Add to glossary…")
         self.tl_term_btn.setToolTip("Add a term of this text to your glossary (キボ → Kibo): "
                                     "DeepL uses your English for it from now on")
@@ -674,14 +680,15 @@ class MainWindow(QWidget):
         self.tl_cancel_btn.clicked.connect(
             lambda _checked=False: self._leave_edit_mode(save=False))
         for b in (self.edit_tl_btn, self.tl_undo_btn, self.tl_redo_btn, self.tl_confirm_btn,
-                  self.tl_cancel_btn, self.tl_copy_btn, self.tl_term_btn):
+                  self.tl_cancel_btn, self.tl_copy_btn, self.tl_term_btn,
+                  self.tl_retranslate_btn):
             b.setVisible(False)
         # which translation buttons the app wants; while editing, only what that edit needs
         # is shown (the others are hidden, not just disabled)
         self._tl_want = {self.translate_btn: False, self.edit_tl_btn: False,
                          self.tl_undo_btn: False, self.tl_redo_btn: False,
                          self.tl_confirm_btn: False, self.tl_copy_btn: False,
-                         self.tl_term_btn: False}
+                         self.tl_term_btn: False, self.tl_retranslate_btn: False}
         # the same for the Japanese group (Edit, Cancel and Copy are shown whenever there's
         # text; Undo / Redo Fix and ✓ when the app says so)
         self._ja_want = {self.undo_btn: False, self.redo_btn: False,
@@ -697,7 +704,8 @@ class MainWindow(QWidget):
         self.ja_bar.setLayout(self.ja_flow)
         self.tl_bar = QWidget()
         self.tl_flow = GroupFlow([
-            ("caption:Translation", self.translate_btn, self.edit_tl_btn, self.tl_cancel_btn,
+            ("caption:Translation", self.translate_btn, self.tl_retranslate_btn,
+             self.edit_tl_btn, self.tl_cancel_btn,
              self.tl_undo_btn, self.tl_redo_btn, self.tl_confirm_btn, self.tl_term_btn,
              self.tl_copy_btn)],
             trailing=self.tl_chip)
@@ -736,7 +744,7 @@ class MainWindow(QWidget):
             "display": (self.furigana_btn, self.romaji_btn),
             "settings": (self.settings_btn,),
             "translate": (self.translate_btn, self.edit_tl_btn, self.tl_confirm_btn,
-                          self.tl_term_btn),
+                          self.tl_term_btn, self.tl_retranslate_btn),
         }
         roles["undo"] += (self.tl_undo_btn, self.tl_redo_btn)
         # every text a button can show (its width must fit the widest one, in bold)
@@ -953,6 +961,7 @@ class MainWindow(QWidget):
         self._tl_want[self.tl_confirm_btn] = shown
         self._tl_want[self.tl_copy_btn] = shown
         self._tl_want[self.tl_term_btn] = shown and not undone
+        self._tl_want[self.tl_retranslate_btn] = shown
         self.tl_confirm_btn.setEnabled(shown and not saved)
         if undone:
             text, tip = ("Save Undo", "Keep DeepL's translation as right (your corrected "
